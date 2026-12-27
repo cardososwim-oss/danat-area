@@ -17,7 +17,7 @@ const SESSOES = {
 const PSE_ROT = { 0: 'Repouso', 1: 'Muito, muito fácil', 2: 'Fácil', 3: 'Moderado', 4: 'Um pouco difícil', 5: 'Difícil', 6: 'Entre difícil e muito difícil', 7: 'Muito difícil', 8: 'Entre muito difícil e máximo', 9: 'Quase máximo', 10: 'Máximo: não dava para mais nada' };
 const PSE_COR = v => ['#2e9e4f','#2e9e4f','#5fae3c','#8bbf2a','#c4c21b','#e9b10e','#eb8e14','#e8661c','#e04a20','#d93a24','#d62828'][v];
 const ERROS = {
-  codigo_invalido: 'Código de convite errado. Confira com o Treinador Cadu.',
+  codigo_invalido: 'Usuário ou código de convite errado. Confira com o Treinador Cadu.',
   usuario_nao_encontrado: 'Usuário não encontrado. Confira com o Treinador Cadu.',
   ja_ativado: 'Este usuário já fez o primeiro acesso. Use "Entrar".',
   conta_nao_confere: 'Não foi possível ligar a conta. Fale com o Treinador Cadu.',
@@ -35,6 +35,7 @@ const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').repl
 const fmt = n => Number(n).toLocaleString('pt-BR');
 const sess = t => SESSOES[t.sessao] || SESSOES.moderada;
 const semAcento = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+const COLS_ALUNO = 'id,nome,usuario,ativo,user_id,acesso_n,consentimento_em,criado_em,codigo';
 const pinSenha = pin => 'dn-' + pin; // senha interna mínima de 6 caracteres no Supabase
 function metros(it) {
   if (typeof it.metros === 'number') return it.metros;
@@ -107,8 +108,8 @@ function vLogin() {
     <div class="abas"><button type="button" data-a="aba" data-v="entrar" aria-pressed="${!pa}">Entrar</button><button type="button" data-a="aba" data-v="primeiro" aria-pressed="${pa}">Primeiro acesso</button></div>
     <div><label for="lUser">Usuário</label><input id="lUser" autocomplete="username" autocapitalize="none" spellcheck="false" required placeholder="o usuário que o Treinador Cadu te passou"></div>
     ${pa ? `<div><label for="lCod">Código de convite</label><input id="lCod" autocapitalize="characters" autocomplete="off" required></div>` : ''}
-    <div><label for="lPin">${pa ? 'Crie seu PIN' : 'PIN'} <small style="color:#c9d6e6">(4 a 6 números)</small></label><input id="lPin" type="password" inputmode="numeric" autocomplete="${pa ? 'new-password' : 'current-password'}" pattern="[0-9]{4,6}" maxlength="6" required></div>
-    ${pa ? `<div><label for="lPin2">Repita o PIN</label><input id="lPin2" type="password" inputmode="numeric" autocomplete="new-password" pattern="[0-9]{4,6}" maxlength="6" required></div>` : ''}
+    <div><label for="lPin">${pa ? 'Crie seu PIN' : 'PIN'} <small style="color:#c9d6e6">(6 números)</small></label><input id="lPin" type="password" inputmode="numeric" autocomplete="${pa ? 'new-password' : 'current-password'}" pattern="[0-9]{6}" maxlength="6" required></div>
+    ${pa ? `<div><label for="lPin2">Repita o PIN</label><input id="lPin2" type="password" inputmode="numeric" autocomplete="new-password" pattern="[0-9]{6}" maxlength="6" required></div>` : ''}
     <div class="erro" role="alert">${esc(L.erro)}</div>
     <button class="btn" type="submit">${pa ? 'Criar meu acesso' : 'Entrar'}</button>
     <p style="font-size:13px">Esqueceu o PIN? Fale com o Treinador Cadu: ${esc(CFG.CONTATO || '')}</p>
@@ -119,7 +120,7 @@ function vLogin() {
 
 async function entrarAluno(f) {
   const user = f.lUser.value.trim().toLowerCase(), pin = f.lPin.value.trim();
-  if (!/^\d{4,6}$/.test(pin)) throw new Error('O PIN tem de 4 a 6 números.');
+  if (!/^\d{6}$/.test(pin)) throw new Error('O PIN tem 6 números.');
   if (E.login.aba === 'primeiro') {
     if (pin !== f.lPin2.value.trim()) throw new Error('Os dois PINs não são iguais.');
     const cod = f.lCod.value.trim().toUpperCase();
@@ -169,7 +170,7 @@ async function carregar() {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) { E.papel = null; return render(); }
   if (await rpc('is_treinador')) { E.papel = 'treinador'; await carregarTreinador(); return render(); }
-  const al = await q(sb.from('alunos').select('*').limit(1));
+  const al = await q(sb.from('alunos').select(COLS_ALUNO).limit(1));
   if (!al.length || !al[0].ativo) { await sb.auth.signOut(); E.papel = null; E.login.erro = 'Acesso desativado. Fale com o Treinador Cadu.'; return render(); }
   E.papel = 'aluno'; E.aluno = al[0];
   E.semanas = await q(sb.from('semanas').select('*').order('publicada_em', { ascending: false }).limit(60));
@@ -311,12 +312,10 @@ async function desfazer() {
 async function carregarTreinador() {
   const T = E.T;
   [T.alunos, T.semanas, T.regs] = await Promise.all([
-    q(sb.from('alunos').select('*').order('nome')),
+    q(sb.from('alunos').select(COLS_ALUNO).order('nome')),
     q(sb.from('semanas').select('*').order('publicada_em', { ascending: false }).limit(1000)),
     q(sb.from('registros').select('*').order('atualizado_em', { ascending: false }).limit(5000))
   ]);
-  const cfg = await q(sb.from('config').select('codigo_convite').limit(1));
-  T.codigo = cfg[0]?.codigo_convite || '';
 }
 const regsSemana = id => { const o = {}; E.T.regs.forEach(r => { if (r.semana_id === id) o[r.treino_idx] = r; }); return o; };
 const semanasDo = alunoId => E.T.semanas.filter(s => s.aluno_id === alunoId);
@@ -422,13 +421,12 @@ function vTreAlunos() {
   const T = E.T;
   const st = a => !a.ativo ? 'Desativado' : !a.user_id ? 'Aguardando primeiro acesso' : a.consentimento_em ? 'Ativo · termo aceito em ' + dataCurta(a.consentimento_em) : 'Ativo · termo pendente';
   const lista = T.alunos.map(a => { const conf = T.confirmar === 'pin' + a.id;
-    return `<li style="display:block"><div class="linha"><span><b>${esc(a.nome)}</b><br><span class="sub">usuário <b>${esc(a.usuario)}</b> · ${esc(st(a))}</span></span></div>
+    return `<li style="display:block"><div class="linha"><span><b>${esc(a.nome)}</b><br><span class="sub">usuário <b>${esc(a.usuario)}</b> · ${esc(st(a))}${!a.user_id && a.ativo ? ` · código <b>${esc(a.codigo)}</b>` : ''}</span></span></div>
     <div class="linha" style="justify-content:flex-start;margin-top:8px">${a.user_id ? `<button class="mini" data-a="novoPin" data-id="${a.id}">${conf ? 'Toque de novo para confirmar' : 'Liberar novo PIN'}</button>` : ''}
-    <button class="mini" data-a="convite" data-id="${a.id}">Copiar convite</button>
+    ${!a.user_id && a.ativo ? `<button class="mini" data-a="convite" data-id="${a.id}">Copiar convite</button><button class="mini" data-a="novoCodigo" data-id="${a.id}">${T.confirmar === 'cod' + a.id ? 'Toque de novo para confirmar' : 'Novo código'}</button>` : ''}
     <button class="mini${a.ativo ? ' perigo' : ''}" data-a="ativo" data-id="${a.id}">${a.ativo ? 'Desativar' : 'Reativar'}</button></div></li>`; }).join('');
   return topoTre('Alunos') + `<main>
-    <section class="card"><h2>Código de convite</h2><p class="sub">O aluno usa no primeiro acesso, junto com o usuário dele.</p>
-      <div class="linha" style="margin-top:8px"><span class="codigo">${esc(T.codigo)}</span><button class="mini" data-a="novoCodigo">Gerar outro</button></div></section>
+    <section class="card"><h2>Como convidar</h2><p class="sub">Cada aluno tem o próprio código de convite. Cadastre o aluno, toque em "Copiar convite" e cole no WhatsApp dele. O código serve uma vez só: depois do primeiro acesso ele some.</p></section>
     <section class="card"><h2>Novo aluno</h2><form id="fAluno" style="display:grid;gap:10px">
       <div><label for="nNome">Nome</label><input id="nNome" required placeholder="ex.: Diego"></div>
       <div><label for="nUser">Usuário <small>(minúsculas, sem espaço)</small></label><input id="nUser" required pattern="[a-z0-9]{3,20}" autocapitalize="none" spellcheck="false" placeholder="ex.: diego"></div>
@@ -438,7 +436,7 @@ function vTreAlunos() {
 }
 
 function textoConvite(a) {
-  return `Olá, ${a.nome}! Seus treinos agora também estão no app da DANAT Assessoria.\n\n1. Abra ${location.origin}${location.pathname}\n2. Toque em "Primeiro acesso"\n3. Usuário: ${a.usuario}\n4. Código de convite: ${E.T.codigo}\n5. Crie um PIN de 4 a 6 números\n\nDica: no celular, use "Adicionar à tela inicial" para virar um ícone.\nTreinador Cadu`;
+  return `Olá, ${a.nome}! Seus treinos agora também estão no app da DANAT Assessoria.\n\n1. Abra ${location.origin}${location.pathname}\n2. Toque em "Primeiro acesso"\n3. Usuário: ${a.usuario}\n4. Código de convite: ${a.codigo}\n5. Crie um PIN de 6 números\n\nDica: no celular, use "Adicionar à tela inicial" para virar um ícone.\nTreinador Cadu`;
 }
 
 // ================= NAVEGAÇÃO E RENDER =================
@@ -495,7 +493,9 @@ raiz.addEventListener('click', async e => {
         await q(sb.from('semanas').delete().eq('id', el.dataset.id)); T.confirmar = null; await carregarTreinador(); toast('Semana apagada'); break;
       case 'publicar': return publicar(el);
       case 'limparPub': T.pub = []; break;
-      case 'novoCodigo': T.codigo = await rpc('novo_codigo_convite'); toast('Código novo gerado'); break;
+      case 'novoCodigo':
+        if (T.confirmar !== 'cod' + el.dataset.id) { T.confirmar = 'cod' + el.dataset.id; break; }
+        await rpc('novo_codigo_aluno', { p_aluno: el.dataset.id }); T.confirmar = null; await carregarTreinador(); toast('Código novo gerado: mande o convite de novo'); break;
       case 'novoPin':
         if (T.confirmar !== 'pin' + el.dataset.id) { T.confirmar = 'pin' + el.dataset.id; break; }
         await rpc('liberar_novo_acesso', { p_aluno: el.dataset.id }); T.confirmar = null; await carregarTreinador();
