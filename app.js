@@ -28,7 +28,7 @@ const ERROS = {
   'duplicate key': 'Esse usuário já existe.',
   'User already registered': 'Este usuário já tem conta. Use "Entrar".'
 };
-const msgErro = e => { const m = (e && (e.message || e.error_description)) || String(e); for (const k in ERROS) if (m.includes(k)) return ERROS[k]; return 'Algo deu errado: ' + m; };
+const msgErro = e => { if (e && e.amigavel) return e.message; const m = (e && (e.message || e.error_description)) || String(e); for (const k in ERROS) if (m.includes(k)) return ERROS[k]; return 'Algo deu errado: ' + m; };
 
 // ---------- Utilidades ----------
 const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
@@ -89,15 +89,16 @@ const ICON = {
 // ================= LOGIN =================
 function vLogin() {
   const L = E.login;
-  if (L.treinador) return `<div class="login"><form id="fTre">
+  if (L.treinador) { const cr = L.abaTre === 'criar'; return `<div class="login"><form id="fTre">
     <div class="lg">${LOGO}</div><h1>Painel do treinador</h1>
-    <div><label for="tEmail">E-mail</label><input id="tEmail" type="email" autocomplete="username" required></div>
-    <div><label for="tSenha">Senha</label><input id="tSenha" type="password" autocomplete="current-password" minlength="8" required></div>
+    <div class="abas"><button type="button" data-a="abaTre" data-v="entrar" aria-pressed="${!cr}">Entrar</button><button type="button" data-a="abaTre" data-v="criar" aria-pressed="${cr}">Criar conta (1ª vez)</button></div>
+    <div><label for="tEmail">E-mail</label><input id="tEmail" type="email" autocomplete="username" value="${esc(L.email || '')}" required></div>
+    <div><label for="tSenha">${cr ? 'Crie uma senha' : 'Senha'} <small style="color:#c9d6e6">(mínimo 8 caracteres)</small></label><input id="tSenha" type="password" autocomplete="${cr ? 'new-password' : 'current-password'}" minlength="8" required></div>
+    ${cr ? `<div><label for="tSenha2">Repita a senha</label><input id="tSenha2" type="password" autocomplete="new-password" minlength="8" required></div>` : ''}
     <div class="erro" role="alert">${esc(L.erro)}</div><div class="ok">${esc(L.ok)}</div>
-    <button class="btn" type="submit" data-modo="entrar">Entrar</button>
-    <button class="btn sec" type="submit" data-modo="criar" style="color:#fff;border-color:#ffffff40">Criar conta de treinador (só na 1ª vez)</button>
+    <button class="btn" type="submit">${cr ? 'Criar conta de treinador' : 'Entrar'}</button>
     <button class="link" type="button" data-a="loginAluno">Voltar para a área do aluno</button>
-  </form></div>`;
+  </form></div>`; }
   const pa = L.aba === 'primeiro';
   return `<div class="login"><form id="fLogin">
     <div class="lg">${LOGO}</div>
@@ -136,18 +137,30 @@ async function entrarAluno(f) {
   await carregar();
 }
 
-async function entrarTreinador(f, modo) {
+async function entrarTreinador(f) {
   const email = f.tEmail.value.trim(), senha = f.tSenha.value;
-  if (modo === 'criar') {
-    const { data, error } = await sb.auth.signUp({ email, password: senha });
-    if (error) throw error;
-    if (!data.session) { E.login.ok = 'Conta criada. Confirme pelo e-mail que chegou e depois toque em Entrar.'; E.login.erro = ''; render(); return; }
-  } else {
-    const { error } = await sb.auth.signInWithPassword({ email, password: senha });
-    if (error) throw error;
+  E.login.email = email;
+  const aviso = t => Object.assign(new Error(t), { amigavel: true });
+  try {
+    if (E.login.abaTre === 'criar') {
+      if (senha !== f.tSenha2.value) throw aviso('As duas senhas não são iguais.');
+      const { data, error } = await sb.auth.signUp({ email, password: senha });
+      if (error) throw error;
+      if (!data.session) { E.login.ok = 'Conta criada. Confirme pelo e-mail que chegou e depois toque em Entrar.'; E.login.erro = ''; E.login.abaTre = 'entrar'; render(); return; }
+    } else {
+      const { error } = await sb.auth.signInWithPassword({ email, password: senha });
+      if (error) throw error;
+    }
+  } catch (e) {
+    const m = (e && e.message) || '';
+    if (m.includes('Invalid login credentials')) throw aviso('E-mail ou senha incorretos. Se é a primeira vez, toque em "Criar conta (1ª vez)".');
+    if (m.includes('User already registered')) throw aviso('Esse e-mail já tem conta. Toque em "Entrar".');
+    if (m.includes('Email not confirmed')) throw aviso('Confirme o e-mail que o Supabase mandou e tente de novo.');
+    if (/Password should|weak/i.test(m)) throw aviso('Senha fraca: use pelo menos 8 caracteres.');
+    throw e;
   }
   const ok = await rpc('reivindicar_treinador');
-  if (!ok) { await sb.auth.signOut(); throw new Error('Esta conta não é de treinador.'); }
+  if (!ok) { await sb.auth.signOut(); throw aviso('Esta conta não é de treinador. A conta do treinador é a primeira criada no app.'); }
   await carregar();
 }
 
@@ -460,6 +473,7 @@ raiz.addEventListener('click', async e => {
     switch (a) {
       case 'aba': E.login.aba = el.dataset.v; E.login.erro = ''; break;
       case 'loginTre': E.login.treinador = true; E.login.erro = ''; break;
+      case 'abaTre': E.login.abaTre = el.dataset.v; E.login.erro = ''; E.login.ok = ''; break;
       case 'loginAluno': E.login.treinador = false; E.login.erro = ''; E.login.ok = ''; break;
       case 'sair': await sb.auth.signOut(); E.login = { aba: 'entrar', treinador: false, erro: '', ok: '' }; Object.assign(E, { papel: null, aluno: null, semanas: [], regs: {}, tela: 'semana', folha: null, semIdx: 0 }); E.T.alunoSel = null; break;
       case 'aceitar': await rpc('aceitar_termo'); E.aluno.consentimento_em = new Date().toISOString(); break;
@@ -504,7 +518,7 @@ raiz.addEventListener('submit', async e => {
   ocupado(btn, true);
   try {
     if (f.id === 'fLogin') await entrarAluno(f);
-    else if (f.id === 'fTre') await entrarTreinador(f, btn?.dataset.modo);
+    else if (f.id === 'fTre') await entrarTreinador(f);
     else if (f.id === 'fPse') { lerFolha(); if (E.folha.pse != null) await salvarFolha(btn); return; }
     else if (f.id === 'fAluno') {
       const nome = f.nNome.value.trim(), usuario = f.nUser.value.trim().toLowerCase();
