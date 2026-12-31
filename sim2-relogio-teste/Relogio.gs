@@ -1,0 +1,153 @@
+/**
+ * SIM 2 · TESTE DO RELÓGIO (Garmin fenix 5X) — script de teste, separado do SIM 2 oficial.
+ * Lê e grava só na planilha de TESTE (PLANILHA_ID abaixo). Não toca na planilha oficial.
+ *
+ * Tudo por GET (o Connect IQ tem problemas com POST + redirecionamento do /exec):
+ *   ?api=ping&chave=...                         → {ok:true, versao, hora}
+ *   ?api=ler&chave=...[&data=yyyy-MM-dd]        → treinos do dia por grupo (sem data = hoje;
+ *                                                 se hoje não tiver nada, o próximo dia com agenda)
+ *   ?api=gravar&chave=...&envio=ID&data=...&sessao=Principal|Dobra&grupo=...&treino=...
+ *       &ini=HH:mm&fim=HH:mm&min=106&mprev=4600&marcas=1F,2A,3P
+ *                                               → grava 1 linha em Grupos_Sessao (+ Execucao);
+ *                                                 o mesmo envio de novo responde {ok:true, repetido:true}
+ * marcas: ordem + F (feita), A (alterei) ou P (pulei), separadas por vírgula.
+ * A metragem feita é calculada aqui: F e A contam a planejada, P conta zero.
+ */
+
+var PLANILHA_ID = '1jVfefhnB50BtlkYAFqlfqysuvr_cVlk0sU4AYPDUL-U';
+var TZ = 'America/Porto_Velho';
+var VERSAO = 'teste-1';
+
+var CAB = {
+  Grupos_Sessao: ['envio_id', 'data', 'sessao', 'treino', 'grupo', 'inicio', 'fim', 'minutos', 'duracao_status',
+                  'metragem_prevista', 'metragem_feita', 'alterei_pendentes', 'carimbo'],
+  Execucao: ['envio_id', 'data', 'sessao', 'grupo', 'ordem', 'descricao', 'status', 'metragem_prevista', 'metragem_corrigida', 'obs']
+};
+
+function doGet(e) {
+  var p = (e && e.parameter) || {};
+  var r;
+  try {
+    var ss = SpreadsheetApp.openById(PLANILHA_ID);
+    if (String(p.chave || '') !== String(config_(ss).CHAVE_RELOGIO || '#sem-chave#')) throw new Error('chave');
+    if (p.api === 'ping') r = { ok: true, versao: VERSAO, hora: Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm') };
+    else if (p.api === 'ler') r = ler_(ss, p.data);
+    else if (p.api === 'gravar') r = gravar_(ss, p);
+    else throw new Error('api');
+  } catch (err) {
+    r = { ok: false, erro: String(err.message || err) };
+  }
+  return ContentService.createTextOutput(JSON.stringify(r)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/* ---------- leitura ---------- */
+
+function linhas_(ss, aba) {
+  var sh = ss.getSheetByName(aba);
+  if (!sh || sh.getLastRow() < 2) return [];
+  var v = sh.getDataRange().getValues();
+  var cab = v[0].map(function (c) { return String(c).trim(); });
+  return v.slice(1).map(function (l) { var o = {}; cab.forEach(function (c, i) { o[c] = l[i]; }); return o; });
+}
+
+function dia_(x) {
+  if (x instanceof Date) return Utilities.formatDate(x, TZ, 'yyyy-MM-dd');
+  return String(x || '').trim().replace(/^'/, '');
+}
+
+function config_(ss) {
+  var m = {};
+  linhas_(ss, 'Config').forEach(function (l) { if (l.chave) m[String(l.chave).trim()] = l.valor; });
+  return m;
+}
+
+function num_(x, padrao) { var n = Number(String(x).replace(',', '.')); return isFinite(n) && x !== '' ? n : padrao; }
+
+function seriesDoModelo_(modelos, nome) {
+  var porOrdem = {};
+  modelos.filter(function (l) { return String(l.modelo).trim() === nome; }).forEach(function (l) {
+    var o = num_(l.ordem, 0);
+    if (!porOrdem[o]) porOrdem[o] = { o: o, b: String(l.bloco || ''), r: Math.max(num_(l.rodadas, 1), 1), p: [] };
+    porOrdem[o].p.push({ n: num_(l.parte, 1), x: num_(l.repeticoes, 1), d: num_(l.distancia_m, 0),
+                         t: String(l.descricao || ''), i: String(l.intervalo || '') });
+  });
+  return Object.keys(porOrdem).map(function (k) { return porOrdem[k]; }).sort(function (a, b) { return a.o - b.o; })
+    .map(function (s) {
+      s.p.sort(function (a, b) { return a.n - b.n; });
+      s.m = s.r * s.p.reduce(function (t, q) { return t + q.x * q.d; }, 0); // metragem da série
+      s.p.forEach(function (q) { delete q.n; });
+      return s;
+    });
+}
+
+function ler_(ss, data) {
+  var agenda = linhas_(ss, 'Agenda').map(function (l) { l.data = dia_(l.data); return l; }).filter(function (l) { return l.modelo; });
+  var hoje = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd');
+  var dia = data ? dia_(data) : hoje;
+  var doDia = agenda.filter(function (l) { return l.data === dia; });
+  if (!doDia.length && !data) {
+    var futuros = agenda.map(function (l) { return l.data; }).filter(function (d) { return d > hoje; }).sort();
+    if (futuros.length) { dia = futuros[0]; doDia = agenda.filter(function (l) { return l.data === dia; }); }
+  }
+  var modelos = linhas_(ss, 'Modelos');
+  return {
+    ok: true, data: dia,
+    sessoes: doDia.map(function (l) {
+      var series = seriesDoModelo_(modelos, String(l.modelo).trim());
+      return { s: String(l.sessao), g: String(l.grupo), t: String(l.nome_no_relogio || l.modelo),
+               m: series.reduce(function (t, x) { return t + x.m; }, 0), series: series };
+    })
+  };
+}
+
+/* ---------- gravação ---------- */
+
+function txt_(v) { v = String(v === undefined ? '' : v).slice(0, 200); return /^[=+\-@]/.test(v) ? "'" + v : v; }
+
+function garantirAba_(ss, nome) {
+  var sh = ss.getSheetByName(nome);
+  if (!sh) { sh = ss.insertSheet(nome); sh.getRange(1, 1, 1, CAB[nome].length).setValues([CAB[nome]]).setFontWeight('bold'); sh.setFrozenRows(1); }
+  return sh;
+}
+
+function gravar_(ss, p) {
+  var envio = String(p.envio || '').trim();
+  if (!/^[A-Za-z0-9_-]{6,60}$/.test(envio)) throw new Error('envio');
+  var data = dia_(p.data);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(data)) throw new Error('data');
+  if (p.sessao !== 'Principal' && p.sessao !== 'Dobra') throw new Error('sessao');
+  var min = num_(p.min, NaN);
+  if (!(min >= 0 && min <= 300)) throw new Error('min');
+
+  var lock = LockService.getScriptLock(); lock.waitLock(15000);
+  try {
+    var gs = garantirAba_(ss, 'Grupos_Sessao');
+    var ja = linhas_(ss, 'Grupos_Sessao').some(function (l) { return String(l.envio_id) === envio; });
+    if (ja) return { ok: true, repetido: true, envio: envio };
+
+    // metragem planejada de cada série, pela Agenda + Modelos
+    var plano = ler_(ss, data).sessoes.filter(function (s) { return s.s === p.sessao && s.g === String(p.grupo); })[0];
+    var porOrdem = {};
+    if (plano) plano.series.forEach(function (s) { porOrdem[s.o] = s; });
+    var marcas = String(p.marcas || '').split(',').map(function (x) { return x.trim(); }).filter(String).slice(0, 80);
+    var feita = 0, pend = 0, exec = [];
+    marcas.forEach(function (mk) {
+      var m = /^(\d+)([FAP])$/.exec(mk);
+      if (!m) return;
+      var s = porOrdem[Number(m[1])] || { m: 0, p: [] };
+      var st = { F: 'Feita', A: 'Alterei', P: 'Pulei' }[m[2]];
+      if (st !== 'Pulei') feita += s.m;
+      if (st === 'Alterei') pend++;
+      var desc = (s.r > 1 ? s.r + 'x (' : '') + s.p.map(function (q) { return q.x + 'x' + q.d + ' ' + q.t; }).join(' + ') + (s.r > 1 ? ')' : '');
+      exec.push([envio, "'" + data, p.sessao, txt_(p.grupo), Number(m[1]), txt_(desc), st, s.m, '', '']);
+    });
+    var mprev = plano ? plano.m : num_(p.mprev, 0);
+    gs.appendRow([envio, "'" + data, p.sessao, txt_(p.treino), txt_(p.grupo), txt_(p.ini), txt_(p.fim), min, 'Aguardando',
+                  mprev, feita, pend, new Date()]);
+    if (exec.length) {
+      var ex = garantirAba_(ss, 'Execucao');
+      ex.getRange(ex.getLastRow() + 1, 1, exec.length, exec[0].length).setValues(exec);
+    }
+    return { ok: true, repetido: false, envio: envio, metragem_prevista: mprev, metragem_feita: feita, alterei: pend };
+  } finally { lock.releaseLock(); }
+}
