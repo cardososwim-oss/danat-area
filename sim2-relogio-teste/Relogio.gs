@@ -6,6 +6,8 @@
  *   ?api=ping&chave=...                         → {ok:true, versao, hora}
  *   ?api=ler&chave=...[&data=yyyy-MM-dd]        → treinos do dia por grupo (sem data = hoje;
  *                                                 se hoje não tiver nada, o próximo dia com agenda)
+ *   ?api=sinal&chave=...                        → semáforo de todos os atletas ativos (nome curto + cor),
+ *                                                 do dia/sessão da última coleta de pré-treino. Cache de 45 s.
  *   ?api=gravar&chave=...&envio=ID&data=...&sessao=Principal|Dobra&grupo=...&treino=...
  *       &ini=HH:mm&fim=HH:mm&min=106&mprev=4600&marcas=1F,2A,3P
  *                                               → grava 1 linha em Grupos_Sessao (+ Execucao);
@@ -16,7 +18,7 @@
 
 var PLANILHA_ID = '1jVfefhnB50BtlkYAFqlfqysuvr_cVlk0sU4AYPDUL-U';
 var TZ = 'America/Porto_Velho';
-var VERSAO = 'teste-1';
+var VERSAO = 'teste-2';
 
 var CAB = {
   Grupos_Sessao: ['envio_id', 'data', 'sessao', 'treino', 'grupo', 'inicio', 'fim', 'minutos', 'duracao_status',
@@ -33,6 +35,7 @@ function doGet(e) {
     if (p.api === 'ping') r = { ok: true, versao: VERSAO, hora: Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH:mm') };
     else if (p.api === 'ler') r = ler_(ss, p.data);
     else if (p.api === 'gravar') r = gravar_(ss, p);
+    else if (p.api === 'sinal') r = sinal_(ss);
     else throw new Error('api');
   } catch (err) {
     r = { ok: false, erro: String(err.message || err) };
@@ -150,4 +153,47 @@ function gravar_(ss, p) {
     }
     return { ok: true, repetido: false, envio: envio, metragem_prevista: mprev, metragem_feita: feita, alterei: pend };
   } finally { lock.releaseLock(); }
+}
+
+/* ---------- semáforo (mesma função avaliarAtleta do SIM 2, em Logica.gs) ---------- */
+
+function cfgSinal_(m) {
+  var n = function (k, p) { var x = Number(m[k]); return isFinite(x) && m[k] !== '' && m[k] !== undefined ? x : p; };
+  return { janela: n('JANELA_DIAS', 28), minRespostas: n('MIN_RESPOSTAS', 10), hooperAlerta: n('HOOPER_ITEM_ALERTA', 6),
+           psrVermelho: n('PSR_VERMELHO', 3), psrAmarelo: n('PSR_AMARELO', 5), dorForte: n('DOR_FORTE', 4),
+           cmjNoSemaforo: String(m.CMJ_NO_SEMAFORO || '').toUpperCase() === 'SIM', cmjQuedaPct: n('CMJ_QUEDA_PCT', 7) };
+}
+
+function nomeCurto_(a) {
+  var p = String(a.nome).trim().split(/\s+/);
+  var base = String(a.apelido || '').trim() || p[0];
+  return p.length > 1 ? base + ' ' + p[p.length - 1].charAt(0).toUpperCase() + '.' : base;
+}
+
+function ativo_(x) { var s = String(x).toUpperCase(); return s === 'SIM' || s === 'TRUE' || x === true; }
+
+function sinal_(ss) {
+  var cache = CacheService.getScriptCache();
+  var guardado = cache.get('sinal');
+  if (guardado) return JSON.parse(guardado);
+  var cfg = cfgSinal_(config_(ss));
+  var ms = function (c) { return c instanceof Date ? c.getTime() : Number(new Date(c)) || 0; };
+  var pre = linhas_(ss, 'Pre').map(function (l) { l.dia = dia_(l.dia); l.carimbo = ms(l.carimbo); l.atleta_id = String(l.atleta_id); return l; })
+    .filter(function (l) { return /^\d{4}-\d{2}-\d{2}$/.test(l.dia); });
+  var cmj = linhas_(ss, 'CMJ').map(function (l) { l.dia = dia_(l.dia); l.carimbo = ms(l.carimbo); l.atleta_id = String(l.atleta_id); return l; });
+  var ult = pre.slice().sort(function (a, b) { return a.dia < b.dia ? -1 : a.dia > b.dia ? 1 : a.carimbo - b.carimbo; }).pop();
+  var dia = ult ? ult.dia : '';
+  var atletas = linhas_(ss, 'Atletas').filter(function (a) { return a.id !== '' && ativo_(a.ativo); })
+    .sort(function (a, b) { return String(a.nome).localeCompare(String(b.nome), 'pt'); });
+  var lista = atletas.map(function (a) {
+    var id = String(a.id), cor = '';
+    if (dia) {
+      var r = avaliarAtleta(pre.filter(function (l) { return l.atleta_id === id; }), cmj.filter(function (l) { return l.atleta_id === id; }), dia, cfg);
+      cor = r.cor === 'cinza' ? '' : r.cor;
+    }
+    return [id, nomeCurto_(a), cor];
+  });
+  var out = { ok: true, dia: dia, sessao: ult ? String(ult.sessao) : '', total: lista.length, atletas: lista };
+  cache.put('sinal', JSON.stringify(out), 45);
+  return out;
 }
