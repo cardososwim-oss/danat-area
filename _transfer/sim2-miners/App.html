@@ -1,0 +1,1006 @@
+<script>
+/* SIM 2 · DANAT — telas do app (roda no navegador). */
+'use strict';
+
+var E = { token: null, sessao: null, aba: 'hoje', dados: null, dia: null, filtro: 'Todos', admin: null };
+
+/* ------------------------------------------------------------ utilidades */
+function $(s, r) { return (r || document).querySelector(s); }
+function $$(s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); }
+function esc(x) {
+  return String(x == null ? '' : x).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
+}
+function iniciais(n) { return esc(String(n || '?').split(' ').filter(Boolean).slice(0, 2).map(function (p) { return p[0]; }).join('').toUpperCase()); }
+function foto(p, g) {
+  var cls = 'foto' + (g ? ' g' : '');
+  return p && p.foto ? '<div class="' + cls + '" style="background-image:url(\'' + esc(p.foto) + '\')"></div>' : '<div class="' + cls + '">' + iniciais(p && p.nome) + '</div>';
+}
+/** Selo do Bloco 4: escudo com o número da raia. */
+function selo4(nome) {
+  return '<span class="selo4"><svg viewBox="0 0 34 38"><path d="M17 1 L32 6 V18 C32 28 25 34 17 37 C9 34 2 28 2 18 V6 Z" fill="#D62828" stroke="#fff" stroke-width="1.5"/>' +
+    '<path d="M17 4 L29 8 V18 C29 26 23.5 31 17 34 Z" fill="#1D6FB8" opacity=".9"/><text x="17" y="25" text-anchor="middle" font-family="Montserrat" font-weight="800" font-size="17" fill="#fff">4</text></svg>' + esc(nome || 'Bloco 4') + '</span>';
+}
+/** Mesma regra do servidor (Logica.gs): idade no ano = temporada − ano de nascimento. */
+function categoriaPorNascimento(nasc, temporada, cats) {
+  var ano = Number(String(nasc || '').slice(0, 4)); if (!ano) return { idade: '', rotulo: '' };
+  var idade = temporada - ano;
+  for (var i = 0; i < cats.length; i++) if (idade >= cats[i].min && idade <= cats[i].max) return { idade: idade, rotulo: cats[i].rotulo };
+  return { idade: idade, rotulo: 'Fora da tabela' };
+}
+function selo4Mini() {
+  return '<svg viewBox="0 0 34 38" width="15" height="17" style="vertical-align:-3px"><path d="M17 1 L32 6 V18 C32 28 25 34 17 37 C9 34 2 28 2 18 V6 Z" fill="#D62828"/><path d="M17 4 L29 8 V18 C29 26 23.5 31 17 34 Z" fill="#1D6FB8"/><text x="17" y="25" text-anchor="middle" font-family="Montserrat" font-weight="800" font-size="17" fill="#fff">4</text></svg>';
+}
+function primeiroNome(n) { return String(n || '').split(' ')[0]; }
+function dataBR(d) { if (!d) return ''; var p = String(d).slice(0, 10).split('-'); return p[2] + '/' + p[1]; }
+function dataLonga(d) {
+  var dt = new Date(d + 'T12:00:00');
+  return dt.toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: 'long' });
+}
+function num(x, casas) { var n = Number(x); return x === null || x === '' || !isFinite(n) ? '—' : n.toLocaleString('pt-BR', { maximumFractionDigits: casas === undefined ? 1 : casas }); }
+function plural(n, um, varios) { return n + ' ' + (n === 1 ? um : varios); }
+function sessaoTxt(s) { return s === 'Dobra' ? 'Dobra' : 'Treino principal'; }
+
+function carregando(on) { $('#carregando').classList.toggle('oculto', !on); }
+function aviso(msg, erro) {
+  var d = document.createElement('div'); d.className = 'aviso' + (erro ? ' erro' : ''); d.textContent = msg;
+  document.body.appendChild(d); setTimeout(function () { d.remove(); }, erro ? 4200 : 2600);
+}
+
+/** Pop-up de envio confirmado (como no SIM 1): o atleta tem certeza de que a resposta chegou. */
+function sucesso(titulo, texto) {
+  return new Promise(function (ok) {
+    var agora = new Date(), hh = ('0' + agora.getHours()).slice(-2) + ':' + ('0' + agora.getMinutes()).slice(-2);
+    var d = document.createElement('div'); d.className = 'modal';
+    d.innerHTML = '<div class="cartao" style="width:min(92vw,360px);text-align:center"><div class="ok-icone">✓</div><h2 style="margin:6px 0">' + esc(titulo) + '</h2><p>' + esc(texto) + '</p><p class="sub" style="font-size:12px">Recebido às ' + hh + ' de ' + dataBR(hojeLocal()) + '.</p><button class="btn verm largo" data-r="1" style="margin-top:10px">OK</button></div>';
+    document.body.appendChild(d);
+    $('[data-r]', d).onclick = function () { d.parentNode.removeChild(d); ok(); };
+  });
+}
+function hojeLocal() { var t = new Date(); return t.getFullYear() + '-' + ('0' + (t.getMonth() + 1)).slice(-2) + '-' + ('0' + t.getDate()).slice(-2); }
+
+/** Caixa de confirmação própria (não depende do confirm() do navegador). */
+function confirmar(msg) {
+  return new Promise(function (ok) {
+    var d = document.createElement('div'); d.className = 'modal';
+    d.innerHTML = '<div class="cartao" style="width:min(92vw,380px)"><p style="font-weight:700">' + esc(msg) + '</p><div class="linha-btn" style="margin-top:12px"><button class="btn claro" data-r="0">Cancelar</button><button class="btn verm" data-r="1">Confirmar</button></div></div>';
+    document.body.appendChild(d);
+    $$('[data-r]', d).forEach(function (b) { b.onclick = function () { d.parentNode.removeChild(d); ok(b.dataset.r === '1'); }; });
+  });
+}
+
+/** Chama uma função do servidor (google.script.run) como Promise. */
+function api(fn) {
+  var args = Array.prototype.slice.call(arguments, 1);
+  carregando(true);
+  return new Promise(function (ok, falha) {
+    google.script.run
+      .withSuccessHandler(function (r) { carregando(false); ok(r); })
+      .withFailureHandler(function (e) {
+        carregando(false);
+        var m = (e && e.message) || String(e);
+        if (/SESSAO_EXPIRADA/.test(m)) { aviso('Sua sessão expirou. Entre de novo.', true); sairLocal(); return falha(e); }
+        if (!/PAINEL_BLOQUEADO/.test(m)) aviso(m.replace(/^Error:\s*/, ''), true);
+        falha(e);
+      })[fn].apply(null, args);
+  });
+}
+
+function render(html) {
+  $('#app').innerHTML = html + $('#rodapeTpl').innerHTML;
+  if (E.equipe) { var r = $('#rodapeEquipe'); if (r) r.textContent = E.equipe; }
+  window.scrollTo(0, 0);
+}
+
+function topo() {
+  $('#topoDir').innerHTML = E.sessao ? '<button class="btn-sair" id="btnSair">Sair</button>' : '';
+  if (E.sessao) $('#btnSair').onclick = function () { api('sair', E.token).catch(function () {}); sairLocal(); };
+}
+
+function sairLocal() {
+  E.token = null; E.sessao = null; E.admin = null;
+  document.body.classList.remove('b4');
+  try { sessionStorage.removeItem('sim2'); } catch (e) {}
+  $('#nav').classList.add('oculto');
+  topo(); telaLogin();
+}
+
+function guardarSessao(r) {
+  E.token = r.token; E.sessao = r.sessao;
+  try { sessionStorage.setItem('sim2', JSON.stringify(r)); } catch (e) {}
+  topo();
+  if (E.sessao.tipo === 'atleta') homeAtleta(); else { E.aba = 'hoje'; homeComissao(); }
+}
+
+/* ------------------------------------------------------------ escalas */
+var VERDE = [46, 158, 91], AMAR = [233, 169, 10], VERM = [214, 40, 40];
+function mistura(a, b, t) { return 'rgb(' + a.map(function (x, i) { return Math.round(x + (b[i] - x) * t); }).join(',') + ')'; }
+/** cor de 0 (bom) a 1 (ruim) */
+function corRisco(t) { return t <= .5 ? mistura(VERDE, AMAR, t * 2) : mistura(AMAR, VERM, (t - .5) * 2); }
+
+/**
+ * Escala com as duas pontas escritas, coloridas e o sentido explícito.
+ * cfg: {id, perg, ajuda, min, max, maiorPior:boolean, rotulos:{valor:texto}, pontaMin, pontaMax}
+ */
+var AZ_CLARO = [214, 230, 245], AZ_ESC = [11, 37, 69];
+/** Cor do valor: risco (verde→vermelho) ou neutra (azul claro→escuro) para o esforço. */
+function corEscala(cfg, v) {
+  var t = (v - cfg.min) / (cfg.max - cfg.min);
+  return cfg.neutro ? mistura(AZ_CLARO, AZ_ESC, .25 + t * .75) : corRisco(cfg.maiorPior ? t : 1 - t);
+}
+function clara(cor) { var m = cor.match(/\d+/g).map(Number); return 'rgb(' + m.map(function (x) { return Math.round(x + (255 - x) * .72); }).join(',') + ')'; }
+
+function escala(cfg) {
+  var n = cfg.max - cfg.min + 1, html = '';
+  for (var v = cfg.min; v <= cfg.max; v++) {
+    var c = corEscala(cfg, v);
+    html += '<button type="button" data-v="' + v + '" style="--cheio:' + c + ';--claro:' + clara(c) + '">' + v + '</button>';
+  }
+  var corMin = corEscala(cfg, cfg.min), corMax = corEscala(cfg, cfg.max), corMeio = corEscala(cfg, (cfg.min + cfg.max) / 2);
+  var sentido = (cfg.neutro || cfg.sentidoPontas)
+    ? '<span>' + cfg.min + ' = ' + cfg.pontaMin + '</span><span class="seta" style="background:linear-gradient(90deg,' + corMin + ',' + corMeio + ',' + corMax + ')"></span><span>' + cfg.max + ' = ' + cfg.pontaMax + '</span>'
+    : cfg.maiorPior
+    ? '<span>' + cfg.min + ' = melhor</span><span class="seta" style="background:linear-gradient(90deg,' + corMin + ',' + corRisco(.5) + ',' + corMax + ')"></span><span>' + cfg.max + ' = pior</span>'
+    : '<span>' + cfg.min + ' = pior</span><span class="seta" style="background:linear-gradient(90deg,' + corMin + ',' + corRisco(.5) + ',' + corMax + ')"></span><span>' + cfg.max + ' = melhor</span>';
+  return '<div class="escala" data-escala="' + cfg.id + '">' +
+    '<div class="perg">' + cfg.perg + '</div>' + (cfg.ajuda ? '<div class="ajuda">' + cfg.ajuda + '</div>' : '') +
+    '<div class="sentido">' + sentido + '</div>' +
+    '<div class="botoes-escala" style="grid-template-columns:repeat(' + n + ',1fr)">' + html + '</div>' +
+    '<div class="pontas"><span style="color:' + corMin + '">' + cfg.min + ' = ' + cfg.pontaMin + '</span><span style="color:' + corMax + '">' + cfg.max + ' = ' + cfg.pontaMax + '</span></div>' +
+    '<div class="leitura" data-leitura>Toque em um número.</div></div>';
+}
+
+function ligarEscalas(defs, valores) {
+  defs.forEach(function (cfg) {
+    var box = $('[data-escala="' + cfg.id + '"]'); if (!box) return;
+    $$('button', box).forEach(function (b) {
+      b.onclick = function () {
+        $$('button', box).forEach(function (x) { x.classList.remove('on'); });
+        b.classList.add('on');
+        var v = Number(b.dataset.v); valores[cfg.id] = v;
+        var cor = corEscala(cfg, v);
+        $('[data-leitura]', box).innerHTML = '<span style="color:' + cor + '">● ' + v + ' — ' + esc(cfg.rotulos[v] || '') + '</span>';
+      };
+    });
+  });
+}
+
+var ROT_BOM = { 1: 'Muito, muito bom', 2: 'Muito bom', 3: 'Bom', 4: 'Normal', 5: 'Ruim', 6: 'Muito ruim', 7: 'Muito, muito ruim' };
+var ROT_BAIXO = { 1: 'Muito, muito baixa', 2: 'Muito baixa', 3: 'Baixa', 4: 'Normal', 5: 'Alta', 6: 'Muito alta', 7: 'Muito, muito alta' };
+var ROT_BAIXO_M = { 1: 'Muito, muito baixo', 2: 'Muito baixo', 3: 'Baixo', 4: 'Normal', 5: 'Alto', 6: 'Muito alto', 7: 'Muito, muito alto' };
+
+var ESC_HOOPER = [
+  { id: 'sono', perg: 'Como foi seu SONO esta noite?', ajuda: 'Qualidade do sono, não só as horas.', min: 1, max: 7, maiorPior: true, rotulos: { 1: 'Muito, muito bom', 2: 'Muito bom', 3: 'Bom', 4: 'Normal', 5: 'Ruim', 6: 'Muito ruim', 7: 'Muito, muito ruim' }, pontaMin: 'dormi muito, muito bem', pontaMax: 'dormi muito, muito mal' },
+  { id: 'fadiga', perg: 'Qual é o seu nível de FADIGA (cansaço) agora?', min: 1, max: 7, maiorPior: true, rotulos: ROT_BAIXO, pontaMin: 'nenhum cansaço', pontaMax: 'exaustão total' },
+  { id: 'estresse', perg: 'Qual é o seu nível de ESTRESSE agora?', ajuda: 'Escola, casa, trabalho, ansiedade.', min: 1, max: 7, maiorPior: true, rotulos: ROT_BAIXO_M, pontaMin: 'nenhum estresse', pontaMax: 'estresse muito, muito alto' },
+  { id: 'dor_muscular', perg: 'Qual é o seu nível de DOR MUSCULAR agora?', ajuda: 'Aquela dor de treino, músculo "pegado".', min: 1, max: 7, maiorPior: true, rotulos: { 1: 'Nenhuma / muito, muito baixa', 2: 'Muito baixa', 3: 'Baixa', 4: 'Normal', 5: 'Alta', 6: 'Muito alta', 7: 'Muito, muito alta' }, pontaMin: 'sem dor', pontaMax: 'muita, muita dor' }
+];
+var ESC_HUMOR = { id: 'humor', perg: 'E o seu HUMOR hoje? (opcional)', ajuda: 'Não entra no índice; ajuda a comissão a entender o dia.', min: 1, max: 7, maiorPior: true, rotulos: ROT_BOM, pontaMin: 'muito, muito bom', pontaMax: 'muito, muito ruim' };
+// Âncoras de Laurent et al. (2011) nos pares; ímpares ficam entre as duas vizinhas.
+var ESC_PSR = { id: 'psr', perg: 'Como está sua RECUPERAÇÃO agora?', ajuda: '<b>Atenção: aqui o sentido é o contrário do Hooper.</b> Número alto = bem recuperado.', min: 0, max: 10, maiorPior: false,
+  rotulos: { 0: 'Muito mal recuperado / extremamente cansado', 1: 'Entre 0 e 2', 2: 'Mal recuperado / um pouco cansado', 3: 'Entre 2 e 4', 4: 'Adequadamente recuperado', 5: 'Entre 4 e 6', 6: 'Moderadamente recuperado', 7: 'Entre 6 e 8', 8: 'Bem recuperado / com alguma energia', 9: 'Entre 8 e 10', 10: 'Muito bem recuperado / cheio de energia' },
+  pontaMin: 'nenhuma recuperação', pontaMax: 'recuperação total' };
+var ESC_PSE = { id: 'pse', perg: 'Quão PESADO foi o treino na ÁGUA?', ajuda: 'Pense na sessão toda, não só na última série. Aqui não existe certo ou errado: responda o que você sentiu.', min: 0, max: 10, maiorPior: true, neutro: true,
+  rotulos: { 0: 'Repouso', 1: 'Muito, muito fácil', 2: 'Fácil', 3: 'Moderado', 4: 'Um pouco difícil', 5: 'Difícil', 6: 'Entre difícil e muito difícil', 7: 'Muito difícil', 8: 'Entre muito difícil e máximo', 9: 'Quase máximo', 10: 'Máximo: não dava para mais nada' },
+  pontaMin: 'repouso', pontaMax: 'esforço máximo' };
+function escPsePf() {
+  var c = {}; for (var k in ESC_PSE) c[k] = ESC_PSE[k];
+  c.id = 'psePf'; c.perg = 'Quão PESADA foi a PREPARAÇÃO FÍSICA?'; c.ajuda = 'Só a parte fora da água (academia, funcional, core). Aqui também não existe certo ou errado.';
+  return c;
+}
+function escDor(id, regiao) {
+  return { id: id, perg: 'Intensidade da dor: ' + esc(regiao), min: 1, max: 10, maiorPior: true,
+    rotulos: { 1: 'Muito leve', 2: 'Leve', 3: 'Leve +', 4: 'Moderada', 5: 'Moderada +', 6: 'Forte', 7: 'Forte +', 8: 'Muito forte', 9: 'Muito forte +', 10: 'Pior dor possível' },
+    pontaMin: 'muito leve', pontaMax: 'pior dor possível', sentidoPontas: true };
+}
+
+/* Mapa de dor (mesmas regiões do mapa do SIM 1). Pontos: [região, x, y] no desenho de 200 × 400.
+   Vista de FRENTE: o lado direito do atleta fica à esquerda da tela. Vista de COSTAS: fica à direita. */
+var MAPA_FRENTE = [
+  ['Trapézio/cervical', 100, 66], ['Ombro direito', 64, 80], ['Ombro esquerdo', 136, 80], ['Peitoral', 100, 96],
+  ['Bíceps (braço) direito', 55, 112], ['Bíceps (braço) esquerdo', 145, 112], ['Cotovelo direito', 47, 148], ['Cotovelo esquerdo', 153, 148],
+  ['Antebraço direito', 42, 180], ['Antebraço esquerdo', 158, 180], ['Punho/mão direita', 37, 222], ['Punho/mão esquerda', 163, 222],
+  ['Abdômen', 100, 150], ['Quadril/virilha direita', 82, 200], ['Quadril/virilha esquerda', 118, 200],
+  ['Coxa anterior direita', 86, 240], ['Coxa anterior esquerda', 114, 240], ['Joelho direito', 86, 290], ['Joelho esquerdo', 114, 290],
+  ['Tíbia (canela) direita', 86, 328], ['Tíbia (canela) esquerda', 114, 328], ['Tornozelo/pé direito', 86, 376], ['Tornozelo/pé esquerdo', 114, 376]
+];
+var MAPA_COSTAS = [
+  ['Costas', 100, 104], ['Lombar', 100, 168], ['Glúteo esquerdo', 86, 206], ['Glúteo direito', 114, 206],
+  ['Posterior de coxa esquerda', 86, 246], ['Posterior de coxa direita', 114, 246], ['Panturrilha esquerda', 86, 326], ['Panturrilha direita', 114, 326]
+];
+var REGIOES = {
+  'Tronco': ['Trapézio/cervical', 'Peitoral', 'Abdômen', 'Costas', 'Lombar'],
+  'Braços': ['Ombro direito', 'Ombro esquerdo', 'Bíceps (braço) direito', 'Bíceps (braço) esquerdo', 'Cotovelo direito', 'Cotovelo esquerdo', 'Antebraço direito', 'Antebraço esquerdo', 'Punho/mão direita', 'Punho/mão esquerda'],
+  'Pernas': ['Quadril/virilha direita', 'Quadril/virilha esquerda', 'Glúteo direito', 'Glúteo esquerdo', 'Coxa anterior direita', 'Coxa anterior esquerda', 'Posterior de coxa direita', 'Posterior de coxa esquerda', 'Joelho direito', 'Joelho esquerdo', 'Tíbia (canela) direita', 'Tíbia (canela) esquerda', 'Panturrilha direita', 'Panturrilha esquerda', 'Tornozelo/pé direito', 'Tornozelo/pé esquerdo']
+};
+
+/** Silhueta simples (metade esquerda desenhada e espelhada). */
+function silhueta(cor) {
+  var metade = '<path d="M100 60 L90 60 L90 72 Q70 72 60 76 Q52 80 52 92 L40 148 L32 210 Q28 224 36 232 Q44 230 44 218 L54 154 L64 110 L68 140 Q70 175 72 196 L76 290 L80 368 Q72 382 80 388 L96 388 L96 370 L98 290 L100 210 Z"/>';
+  return '<g fill="' + cor + '"><circle cx="100" cy="36" r="22"/>' + metade + '<g transform="translate(200,0) scale(-1,1)">' + metade + '</g></g>';
+}
+function vistaMapa(titulo, pontos, cor, ladoEsq, ladoDir) {
+  return '<figure style="margin:0;flex:1;max-width:220px;text-align:center"><svg viewBox="0 0 200 400" style="width:100%;height:auto">' + silhueta(cor) +
+    '<text x="8" y="30" font-size="14" font-weight="800" fill="#5B6470">' + ladoEsq + '</text><text x="192" y="30" font-size="14" font-weight="800" fill="#5B6470" text-anchor="end">' + ladoDir + '</text>' +
+    pontos.map(function (p) {
+      return '<g class="ponto" data-reg="' + esc(p[0]) + '" tabindex="0" role="button" aria-label="' + esc(p[0]) + '"><title>' + esc(p[0]) + '</title><circle cx="' + p[1] + '" cy="' + p[2] + '" r="15" fill="transparent"/><circle class="pt" cx="' + p[1] + '" cy="' + p[2] + '" r="7.5"/></g>';
+    }).join('') + '</svg><figcaption class="sub" style="font-weight:700;font-size:12px">' + titulo + '</figcaption></figure>';
+}
+function mapaDor() {
+  return '<div style="display:flex;gap:8px;justify-content:center">' +
+    vistaMapa('Vista de frente', MAPA_FRENTE, '#0B2545', 'D', 'E') + vistaMapa('Vista de costas', MAPA_COSTAS, '#111111', 'E', 'D') + '</div>' +
+    '<p class="sub" style="font-size:12px;text-align:center">D = seu lado direito · E = seu lado esquerdo</p>';
+}
+
+/* ------------------------------------------------------------ login */
+function telaLogin(aba) {
+  aba = aba || 'atleta';
+  $('#nav').classList.add('oculto');
+  render('<div class="cartao escuro"><h1>Boas-vindas ao SIM 2</h1><p class="sub">Sistema Integrado de Monitoramento · um serviço da DANAT Assessoria para a equipe de rendimento da Miners Natação.</p><p class="frase">A ciência DA NATação</p></div>' +
+    '<div class="abas"><button data-a="atleta" class="' + (aba === 'atleta' ? 'on' : '') + '">Sou atleta</button><button data-a="comissao" class="' + (aba === 'comissao' ? 'on' : '') + '">Comissão técnica</button></div>' +
+    '<div class="cartao"><input type="search" id="busca" placeholder="Digite seu nome" autocomplete="off"><div class="lista-nomes" id="nomes"><p class="sub">Carregando…</p></div></div>');
+  $$('.abas button').forEach(function (b) { b.onclick = function () { telaLogin(b.dataset.a); }; });
+  var desenhar = function (pessoas) {
+    var lista = aba === 'atleta' ? pessoas.atletas : pessoas.comissao;
+    var q = ($('#busca').value || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    var filtrada = lista.filter(function (p) { return (p.nome + ' ').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().indexOf(q) >= 0; });
+    $('#nomes').innerHTML = filtrada.map(function (p) {
+      return '<button data-id="' + esc(p.id) + '">' + foto(p) + '<span>' + esc(p.nome) + '<small>' + esc(p.funcao || (p.temPin ? 'Toque para entrar' : 'Primeiro acesso: crie sua senha')) + '</small></span></button>';
+    }).join('') || '<p class="sub">Nenhum nome encontrado. Fale com a comissão.</p>';
+    $$('#nomes button').forEach(function (b) {
+      b.onclick = function () { var p = lista.filter(function (x) { return x.id === b.dataset.id; })[0]; telaPin(aba, p, p.temPin ? 'entrar' : 'criar'); };
+    });
+  };
+  api('listarPessoas').then(function (r) { E.pessoas = r; E.equipe = r.equipe; desenhar(r); $('#busca').oninput = function () { desenhar(r); }; });
+}
+
+/** Primeiro acesso: o atleta confirma a data de nascimento; a comissão digita o código da comissão. */
+function telaPrimeiroAcesso(tipo, p) {
+  var atleta = tipo === 'atleta';
+  render('<button class="voltar" id="volta">‹ Voltar</button><div class="cartao" style="text-align:center">' + foto(p, true).replace('class="foto g"', 'class="foto g" style="margin:0 auto"') +
+    '<h2 style="margin-top:10px">' + esc(p.nome) + '</h2><p class="sub">Primeiro acesso. Para provar que é você:</p>' +
+    '<label class="rot" style="text-align:left">' + (atleta ? 'Sua data de nascimento' : 'Código da comissão (o Cadu tem)') + '</label>' +
+    (atleta ? '<input type="date" id="prova">' : '<input type="text" inputmode="numeric" id="prova" placeholder="6 números">') +
+    '<button class="btn verm largo" id="seguir" style="margin-top:12px">Continuar</button></div>');
+  $('#volta').onclick = function () { telaLogin(tipo); };
+  $('#seguir').onclick = function () {
+    var v = $('#prova').value.trim();
+    if (!v) return aviso(atleta ? 'Informe sua data de nascimento.' : 'Digite o código da comissão.', true);
+    telaPin(tipo, p, 'criar', null, v);
+  };
+}
+
+function telaPin(tipo, p, modo, primeira, prova) {
+  if (modo === 'criar' && !prova) return telaPrimeiroAcesso(tipo, p);
+  var titulo = modo === 'entrar' ? 'Digite sua senha' : (primeira ? 'Repita a senha para confirmar' : 'Crie sua senha (4 a 6 números)');
+  render('<button class="voltar" id="volta">‹ Voltar</button><div class="cartao" style="text-align:center">' + foto(p, true).replace('class="foto g"', 'class="foto g" style="margin:0 auto"') +
+    '<h2 style="margin-top:10px">' + esc(p.nome) + '</h2><p class="sub">' + titulo + '</p>' +
+    (modo === 'criar' && !primeira ? '<p class="sub" style="font-size:12px">Não use data de nascimento, números repetidos (1111) nem sequência (1234). Só você vai saber.</p>' : '') +
+    '<div class="pin-pontos" id="pontos"></div><div class="teclado" id="tec"></div></div>');
+  $('#volta').onclick = function () { telaLogin(tipo); };
+  var pin = '';
+  var desenha = function () {
+    var n = Math.max(4, pin.length + (pin.length < 6 ? 1 : 0));
+    $('#pontos').innerHTML = Array.apply(null, Array(Math.min(n, 6))).map(function (_, i) { return '<span class="' + (i < pin.length ? 'on' : '') + '"></span>'; }).join('');
+  };
+  var teclas = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'apaga', '0', 'ok'];
+  $('#tec').innerHTML = teclas.map(function (t) { return '<button data-t="' + t + '" class="' + (t === 'ok' ? 'ok' : t === 'apaga' ? 'apaga' : '') + '">' + (t === 'ok' ? 'OK' : t === 'apaga' ? '⌫' : t) + '</button>'; }).join('');
+  $$('#tec button').forEach(function (b) {
+    b.onclick = function () {
+      var t = b.dataset.t;
+      if (t === 'apaga') pin = pin.slice(0, -1);
+      else if (t === 'ok') {
+        if (pin.length < 4) return aviso('A senha tem de 4 a 6 números.', true);
+        if (modo === 'entrar') return api('entrar', tipo, p.id, pin).then(function (r) { if (r.criarPin) telaPin(tipo, p, 'criar'); else guardarSessao(r); }).catch(function () { pin = ''; desenha(); });
+        if (!primeira) return telaPin(tipo, p, 'criar', pin, prova);
+        if (pin !== primeira) { aviso('As senhas não são iguais. Comece de novo.', true); return telaPin(tipo, p, 'criar', null, prova); }
+        return api('criarPin', tipo, p.id, pin, prova).then(function (r) { aviso('Senha criada!'); guardarSessao(r); }).catch(function () { telaPin(tipo, p, 'criar'); });
+      } else if (pin.length < 6) pin += t;
+      desenha();
+    };
+  });
+  desenha();
+}
+
+/* ------------------------------------------------------------ atleta */
+function homeAtleta() {
+  api('inicioAtleta', E.token).then(function (r) {
+    E.dados = r; E.equipe = r.equipe;
+    var h = r.hoje, p = r.perfil;
+    var etapa = function (feito, rotulo, sub, acao, travado) {
+      return '<div class="etapa ' + (feito ? 'feito' : '') + '"><div class="ico">' + (feito ? '✓' : '•') + '</div><div class="txt"><b>' + rotulo + '</b><span class="sub">' + (travado ? 'Responda o pré primeiro' : sub) + '</span></div>' +
+        (feito ? '' : '<button class="btn peq ' + (acao.indexOf('pos') === 0 ? 'azul' : 'verm') + '" data-acao="' + acao + '"' + (travado ? ' disabled' : '') + '>Responder</button>') + '</div>';
+    };
+    var lib = h.painelLiberado;
+    document.body.classList.toggle('b4', !!p.seleto);
+    render(
+      '<div class="cartao ' + (p.seleto ? 'b4-cab' : 'escuro') + '" style="padding-bottom:' + (p.seleto ? '20px' : '16px') + '">' +
+      (p.seleto ? '<div style="margin-bottom:10px">' + selo4(r.nomeSeleto + ' · Raia 4') + '<div class="sub" style="color:#C9D3E0;font-size:12px;margin-top:4px">Pré-temporada 2027. Séries mais altas, compromisso até junho.</div></div>' : '') +
+      '<div style="display:flex;gap:14px;align-items:center"><div id="trocaFoto" style="cursor:pointer;position:relative">' + foto(p, true) +
+      '<span style="position:absolute;right:-4px;bottom:-4px;background:#D62828;border-radius:50%;width:36px;height:36px;display:flex;align-items:center;justify-content:center;font-size:16px;border:2px solid #fff">📷</span></div>' +
+      '<div><div class="sub">' + esc(dataLonga(h.dia)) + '</div><h1 style="margin:2px 0">Olá, ' + esc(p.apelido || primeiroNome(p.nome)) + '!</h1>' +
+      '<div class="sub">' + esc(p.categoria) + (p.grupo ? ' · ' + esc(p.grupo) : '') + '</div></div></div>' + (p.seleto ? '<span class="raia"></span>' : '') + '</div>' +
+      '<input type="file" id="arqFoto" accept="image/*" class="oculto">' +
+      '<div class="cartao"><h3>Treino principal</h3>' +
+      etapa(h.pre.indexOf('Principal') >= 0, 'Pré-treino', 'Antes de cair na água', 'pre:Principal') +
+      etapa(h.pos.indexOf('Principal') >= 0, 'Pós-treino', 'Uns 30 min depois do treino (não logo ao sair da água)', 'pos:Principal', h.pre.indexOf('Principal') < 0) +
+      '</div><div class="cartao"><h3>Dobra (se tiver hoje)</h3>' +
+      etapa(h.pre.indexOf('Dobra') >= 0, 'Pré-treino da dobra', h.hooperFeito ? 'Mais curto: as 4 perguntas do Hooper você já respondeu hoje' : 'Antes da dobra', 'pre:Dobra') +
+      etapa(h.pos.indexOf('Dobra') >= 0, 'Pós-treino da dobra', 'Uns 30 min depois da dobra', 'pos:Dobra', h.pre.indexOf('Dobra') < 0) + '</div>' +
+      '<div class="cartao bloqueio">' + (lib
+        ? '<div class="cad">📊</div><h2>Seu painel está liberado hoje</h2><p class="sub">Porque você respondeu o pré e o pós. Gráficos, suas últimas respostas e os recados da comissão.</p><button class="btn verm largo" id="abrePainel">Abrir meu painel</button>'
+        : '<div class="cad">🔒</div><h2>Seu painel está bloqueado</h2><p class="sub">Ele abre só nos dias em que você responde o <b>pré</b> e o <b>pós</b>. No dia seguinte fecha de novo até você responder.</p>' +
+          '<p class="sub">' + (h.pre.length ? '✓ Pré feito' : '✗ Falta o pré') + ' · ' + (h.pos.length ? '✓ Pós feito' : '✗ Falta o pós') + '</p>') + '</div>');
+    $$('[data-acao]').forEach(function (b) {
+      b.onclick = function () { var a = b.dataset.acao.split(':'); if (a[0] === 'pre') formPre(a[1]); else formPos(a[1]); };
+    });
+    if (lib) $('#abrePainel').onclick = painelAtleta;
+    $('#trocaFoto').onclick = function () { $('#arqFoto').click(); };
+    $('#arqFoto').onchange = function (ev) { enviarFoto(ev.target.files[0]); };
+  }).catch(function () {});
+}
+
+function recortar(img, lado, qualidade) {
+  var c = document.createElement('canvas'); c.width = c.height = lado;
+  var m = Math.min(img.width, img.height);
+  c.getContext('2d').drawImage(img, (img.width - m) / 2, (img.height - m) / 2, m, m, 0, 0, lado, lado);
+  return c.toDataURL('image/jpeg', qualidade);
+}
+function enviarFoto(arq) {
+  if (!arq) return;
+  var leitor = new FileReader();
+  leitor.onload = function () {
+    var img = new Image();
+    img.onload = function () {
+      api('salvarFoto', E.token, recortar(img, 480, .82), recortar(img, 96, .7)).then(function () { aviso('Foto atualizada!'); homeAtleta(); }).catch(function () {});
+    };
+    img.src = leitor.result;
+  };
+  leitor.readAsDataURL(arq);
+}
+
+function formPre(sessao) {
+  var hooper = !E.dados.hoje.hooperFeito;
+  var v = {}, dores = {};
+  var defs = (hooper ? ESC_HOOPER.concat([ESC_HUMOR]) : []).concat([ESC_PSR]);
+  render('<button class="voltar" id="volta">‹ Voltar</button><h1>Pré-treino</h1><p class="sub">' + sessaoTxt(sessao) + ' · ' + esc(dataLonga(E.dados.hoje.dia)) + '</p>' +
+    (hooper ? '<div class="cartao"><h3>Como você chegou hoje · Hooper</h3><p class="sub">4 perguntas sobre sono, cansaço, estresse e dor muscular.</p><p class="sub" style="margin-bottom:12px">Nestas 4: <b>1 é o melhor</b> e <b>7 é o pior</b>.</p>' +
+      ESC_HOOPER.map(escala).join('') + '</div><div class="cartao">' + escala(ESC_HUMOR) + '<button class="btn claro peq" id="limpaHumor">Prefiro não responder o humor</button></div>'
+      : '<div class="cartao"><p class="sub">✓ Você já respondeu o Hooper hoje. Agora só a recuperação e as dores.</p></div>') +
+    '<div class="cartao">' + escala(ESC_PSR) + '</div>' +
+    '<div class="cartao"><h3>Dor</h3><div class="perg" style="font-weight:800;font-size:16px">Está sentindo alguma dor agora?</div>' +
+    '<div class="linha-btn" style="margin:10px 0"><button class="chip" data-dor="nao">Não, nenhuma</button><button class="chip verm" data-dor="sim">Sim, tenho dor</button></div>' +
+    '<div id="mapaDor" class="oculto"><p class="sub">Toque no ponto <b>onde</b> dói (pode marcar mais de um lugar).</p>' + mapaDor() +
+    '<div id="marcados" class="chips" style="margin:6px 0"></div>' +
+    '<details style="margin-top:6px"><summary class="sub" style="cursor:pointer;font-weight:700">Prefere escolher pela lista?</summary>' +
+    Object.keys(REGIOES).map(function (g) { return '<label class="rot">' + g + '</label><div class="chips">' + REGIOES[g].map(function (r) { return '<button class="chip verm" data-reg="' + esc(r) + '">' + esc(r) + '</button>'; }).join('') + '</div>'; }).join('') +
+    '</details><div id="detDor"></div></div></div>' +
+    '<div class="cartao"><label class="rot">Quer contar algo para a comissão? (opcional)</label><textarea id="obs" rows="2" maxlength="500" placeholder="Ex.: dormi tarde por causa de prova"></textarea></div>' +
+    '<button class="btn verm largo" id="enviar">Enviar pré-treino</button>');
+  $('#volta').onclick = homeAtleta;
+  ligarEscalas(defs, v);
+  if (hooper) $('#limpaHumor').onclick = function () { delete v.humor; $$('[data-escala="humor"] button').forEach(function (x) { x.classList.remove('on'); }); $('[data-escala="humor"] [data-leitura]').textContent = 'Sem resposta (tudo bem).'; };
+  var temDor = null;
+  $$('[data-dor]').forEach(function (b) {
+    b.onclick = function () {
+      temDor = b.dataset.dor === 'sim';
+      $$('[data-dor]').forEach(function (x) { x.classList.toggle('on', x === b); });
+      $('#mapaDor').classList.toggle('oculto', !temDor);
+    };
+  });
+  var desenhaDetalhes = function () {
+    var regs = Object.keys(dores);
+    $('#detDor').innerHTML = regs.map(function (r, i) {
+      var d = dores[r];
+      return '<div class="dor-item" data-r="' + esc(r) + '"><b>' + esc(r) + '</b><div class="chips" style="margin:8px 0">' +
+        ['Muscular', 'Articular', 'Não sei'].map(function (t) { return '<button class="chip azul ' + (d.tipo === t ? 'on' : '') + '" data-tipo="' + t + '">' + t + '</button>'; }).join('') +
+        '</div><p class="sub" style="font-size:12px">Articular = na junta (ombro, joelho, cotovelo…), não no músculo.</p>' + escala(escDor('dor' + i, r)) + '</div>';
+    }).join('');
+    regs.forEach(function (r, i) {
+      var box = $('#detDor [data-r="' + CSS.escape(r) + '"]');
+      $$('[data-tipo]', box).forEach(function (b) { b.onclick = function () { dores[r].tipo = b.dataset.tipo; $$('[data-tipo]', box).forEach(function (x) { x.classList.toggle('on', x === b); }); }; });
+      var tmp = {};
+      ligarEscalas([escDor('dor' + i, r)], tmp);
+      $$('[data-escala="dor' + i + '"] button').forEach(function (b) {
+        if (Number(b.dataset.v) === dores[r].nota) b.click();
+        b.addEventListener('click', function () { dores[r].nota = Number(b.dataset.v); });
+      });
+    });
+  };
+  var alterna = function (r) {
+    if (dores[r]) delete dores[r]; else dores[r] = { regiao: r, tipo: '', nota: null };
+    $$('[data-reg]').forEach(function (x) { x.classList.toggle('on', !!dores[x.getAttribute('data-reg')]); });
+    $('#marcados').innerHTML = Object.keys(dores).map(function (k) { return '<button class="chip verm on" data-tira="' + esc(k) + '">' + esc(k) + ' ✕</button>'; }).join('');
+    $$('[data-tira]').forEach(function (x) { x.onclick = function () { alterna(x.getAttribute('data-tira')); }; });
+    desenhaDetalhes();
+  };
+  $$('[data-reg]').forEach(function (b) {
+    b.onclick = function () { alterna(b.getAttribute('data-reg')); };
+    b.onkeydown = function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); alterna(b.getAttribute('data-reg')); } };
+  });
+  $('#enviar').onclick = function () {
+    var faltam = defs.filter(function (d) { return d.id !== 'humor' && v[d.id] === undefined; });
+    if (faltam.length) { aviso('Falta responder: ' + faltam.map(function (d) { return d.perg.replace(/\?.*$/, '?'); })[0], true); $('[data-escala="' + faltam[0].id + '"]').scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+    if (temDor === null) return aviso('Responda se está com dor.', true);
+    var lista = temDor ? Object.keys(dores).map(function (k) { return dores[k]; }) : [];
+    if (temDor && !lista.length) return aviso('Marque onde dói.', true);
+    var inc = lista.filter(function (d) { return !d.tipo || !d.nota; })[0];
+    if (inc) return aviso('Complete a dor em ' + inc.regiao + ' (tipo e intensidade).', true);
+    var dados = { sessao: sessao, psr: v.psr, dores: lista, obs: $('#obs').value };
+    if (hooper) { dados.sono = v.sono; dados.fadiga = v.fadiga; dados.estresse = v.estresse; dados.dor_muscular = v.dor_muscular; dados.humor = v.humor === undefined ? '' : v.humor; }
+    api('salvarPre', E.token, dados).then(function () { return sucesso('Pré-treino enviado!', 'Bom treino! Depois do treino, volte para responder o pós.'); }).then(homeAtleta).catch(function () {});
+  };
+}
+
+function formPos(sessao) {
+  var v = {};
+  render('<button class="voltar" id="volta">‹ Voltar</button><h1>Pós-treino</h1><p class="sub">' + sessaoTxt(sessao) + ' · ' + esc(dataLonga(E.dados.hoje.dia)) + '</p>' +
+    '<div class="cartao">' + escala(ESC_PSE) + '</div>' +
+    '<div class="cartao"><div style="font-weight:800;font-size:16px">Teve PREPARAÇÃO FÍSICA neste treino?</div>' +
+    '<div class="linha-btn" style="margin:10px 0"><button class="chip" data-pf="nao">Não</button><button class="chip amarelo" data-pf="sim">Sim, teve</button></div>' +
+    '<div id="blocoPf" class="oculto">' + escala(escPsePf()) + '</div></div>' +
+
+    '<div class="cartao"><label class="rot">Algum comentário sobre o treino? (opcional)</label><textarea id="obs" rows="2" maxlength="500"></textarea></div>' +
+    '<button class="btn azul largo" id="enviar">Enviar pós-treino</button>');
+  $('#volta').onclick = homeAtleta;
+  ligarEscalas([ESC_PSE, escPsePf()], v);
+  var fezPf = null;
+  $$('[data-pf]').forEach(function (b) {
+    b.onclick = function () { fezPf = b.dataset.pf === 'sim'; $$('[data-pf]').forEach(function (x) { x.classList.toggle('on', x === b); }); $('#blocoPf').classList.toggle('oculto', !fezPf); };
+  });
+  $('#enviar').onclick = function () {
+    if (v.pse === undefined) return aviso('Escolha o esforço na água (0 a 10).', true);
+    if (fezPf === null) return aviso('Responda se teve preparação física.', true);
+    if (fezPf && v.psePf === undefined) return aviso('Escolha o esforço da preparação física (0 a 10).', true);
+    api('salvarPos', E.token, { sessao: sessao, pse: v.pse, fezPf: fezPf, psePf: fezPf ? v.psePf : '', obs: $('#obs').value }).then(function (h) {
+      return sucesso('Pós-treino enviado!', h.painelLiberado ? 'Valeu! Seu painel de hoje foi liberado.' : 'Valeu pelo treino!').then(homeAtleta);
+    }).catch(function () {});
+  };
+}
+
+/* ------------------------------------------------------------ gráficos (SVG) */
+function ultimosDias(fim, n) {
+  var r = [], d = new Date(fim + 'T12:00:00Z');
+  for (var i = n - 1; i >= 0; i--) { var x = new Date(d); x.setUTCDate(d.getUTCDate() - i); r.push(x.toISOString().slice(0, 10)); }
+  return r;
+}
+
+/** Linha diária. pontos: {dia: valor}. faixa: {min,max,maiorPior} pinta o fundo de verde a vermelho. */
+function graficoLinha(dias, pontos, o) {
+  var W = 380, H = 170, L = 26, R = 8, T = 18, B = 22, w = W - L - R, h = H - T - B;
+  var x = function (i) { return L + (dias.length === 1 ? w / 2 : i * w / (dias.length - 1)); };
+  var y = function (v) { return T + h - (v - o.min) / (o.max - o.min) * h; };
+  var s = '<svg class="grafico" viewBox="0 0 ' + W + ' ' + H + '">';
+  for (var k = 0; k < 3; k++) { // faixas de fundo
+    var a = o.min + (o.max - o.min) * k / 3, b = o.min + (o.max - o.min) * (k + 1) / 3;
+    var t = (k + .5) / 3; var cor = corRisco(o.maiorPior ? t : 1 - t);
+    s += '<rect x="' + L + '" y="' + y(b) + '" width="' + w + '" height="' + (y(a) - y(b)) + '" fill="' + cor + '" opacity=".09"/>';
+  }
+  [o.min, (o.min + o.max) / 2, o.max].forEach(function (v) {
+    s += '<text x="' + (L - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end" font-size="10" fill="#5B6470">' + Math.round(v) + '</text>';
+  });
+  s += '<text x="' + (L + 4) + '" y="' + (T + 10) + '" font-size="10" fill="#5B6470" font-weight="700">' + (o.maiorPior ? '↑ pior' : '↑ melhor') + '</text>';
+  var cam = '', pts = '';
+  dias.forEach(function (d, i) {
+    if (i % Math.ceil(dias.length / 5) === 0 || i === dias.length - 1) s += '<text x="' + x(i) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10" fill="#5B6470">' + dataBR(d) + '</text>';
+    var v = pontos[d]; if (v === undefined || v === null || v === '') return;
+    cam += (cam ? 'L' : 'M') + x(i) + ' ' + y(v);
+    var t = (v - o.min) / (o.max - o.min);
+    pts += '<circle cx="' + x(i) + '" cy="' + y(v) + '" r="4.5" fill="' + corRisco(o.maiorPior ? t : 1 - t) + '" stroke="#fff" stroke-width="1.5"><title>' + dataBR(d) + ': ' + v + '</title></circle>';
+  });
+  s += '<path d="' + cam + '" fill="none" stroke="' + (o.cor || '#1D6FB8') + '" stroke-width="2.5" stroke-linejoin="round"/>' + pts + '</svg>';
+  return s;
+}
+
+function graficoBarras(dias, valores, o) {
+  var W = 380, H = 160, L = 30, R = 6, T = 16, B = 22, w = W - L - R, h = H - T - B;
+  var tot = valores.map(function (v, i) { return (v || 0) + (o.extra ? o.extra[i] || 0 : 0); });
+  var max = Math.max.apply(null, tot.concat([o.minMax || 1]));
+  var bw = w / dias.length * .62;
+  var s = '<svg class="grafico" viewBox="0 0 ' + W + ' ' + H + '">';
+  s += '<text x="' + (L - 6) + '" y="' + (T + 8) + '" text-anchor="end" font-size="10" fill="#5B6470">' + Math.round(max) + '</text><text x="' + (L - 6) + '" y="' + (T + h) + '" text-anchor="end" font-size="10" fill="#5B6470">0</text>';
+  dias.forEach(function (d, i) {
+    var a = valores[i] || 0, e2 = o.extra ? o.extra[i] || 0 : 0, v = a + e2, bh = v / max * h, ha = a / max * h, cx = L + (i + .5) * w / dias.length;
+    s += '<rect x="' + (cx - bw / 2) + '" y="' + (T + h - ha) + '" width="' + bw + '" height="' + Math.max(ha, a ? 2 : 0) + '" rx="3" fill="' + (o.cor || '#111111') + '"><title>' + dataBR(d) + ': ' + a + '</title></rect>';
+    if (e2) s += '<rect x="' + (cx - bw / 2) + '" y="' + (T + h - bh) + '" width="' + bw + '" height="' + (bh - ha) + '" rx="3" fill="' + o.corExtra + '"><title>' + dataBR(d) + ' PF: ' + e2 + '</title></rect>';
+    if (v) s += '<text x="' + cx + '" y="' + (T + h - bh - 4) + '" text-anchor="middle" font-size="10" font-weight="700" fill="#111">' + v + '</text>';
+    s += '<text x="' + cx + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10" fill="#5B6470">' + dataBR(d) + '</text>';
+  });
+  return s + '</svg>';
+}
+
+function blocoGraficos(hist, dia) {
+  var dias = ultimosDias(dia, 14);
+  var hoop = {}, psr = {}, carga = {};
+  hist.pre.forEach(function (l) {
+    if (l.hooper_total !== '' && l.hooper_total != null) hoop[l.dia] = Number(l.hooper_total);
+    if (l.psr !== '' && l.psr != null) psr[l.dia] = psr[l.dia] === undefined ? Number(l.psr) : Math.min(psr[l.dia], Number(l.psr));
+  });
+  var cargaPf = {};
+  hist.pos.forEach(function (l) {
+    var pf = String(l.fez_pf).toUpperCase() === 'SIM' ? Number(l.carga_pf || 0) : 0;
+    carga[l.dia] = (carga[l.dia] || 0) + Number(l.carga_ua || 0) - pf;
+    cargaPf[l.dia] = (cargaPf[l.dia] || 0) + pf;
+  });
+  var d7 = ultimosDias(dia, 7);
+  var s = '<div class="cartao"><h3>Hooper · últimos 14 dias</h3><p class="sub" style="font-size:12px">Soma de sono, fadiga, estresse e dor muscular (4 a 28). <b>Quanto mais baixo, melhor.</b></p>' +
+    graficoLinha(dias, hoop, { min: 4, max: 28, maiorPior: true, cor: '#111111' }) + '</div>' +
+    '<div class="cartao"><h3>Recuperação (PSR) · últimos 14 dias</h3><p class="sub" style="font-size:12px">0 a 10. <b>Quanto mais alto, melhor.</b></p>' +
+    graficoLinha(dias, psr, { min: 0, max: 10, maiorPior: false, cor: '#1D6FB8' }) + '</div>' +
+    '<div class="cartao"><h3>Carga de treino · últimos 7 dias</h3><p class="sub" style="font-size:12px">Esforço (PSE) × minutos. Cada treino vira pontos de carga.</p>' +
+    graficoBarras(d7, d7.map(function (d) { return carga[d] || 0; }), { cor: '#1D6FB8', extra: d7.map(function (d) { return cargaPf[d] || 0; }), corExtra: '#E3B505' }) +
+    '<div class="legenda"><span><i style="background:#1D6FB8"></i>Água</span><span><i style="background:#E3B505"></i>Preparação física</span></div>' +
+    '<div class="grade2" style="margin-top:6px;grid-template-columns:1fr 1fr"><div class="kpi"><b>' + num(hist.carga.semana, 0) + '</b><span>Pontos de carga na semana</span></div><div class="kpi"><b>' +
+    (hist.carga.variacao === null ? '—' : Math.abs(hist.carga.variacao) + '%') + '</b><span>' + (hist.carga.variacao === null ? 'sem semana anterior' : hist.carga.variacao >= 0 ? 'a mais que a semana passada' : 'a menos que a semana passada') + '</span></div></div></div>';
+  return s;
+}
+
+function blocoCmj(hist, destaque) {
+  var s = '';
+  if (hist.cmj && hist.cmj.length) {
+    var cd = hist.cmj.map(function (l) { return l.dia; }), cv = {};
+    hist.cmj.forEach(function (l) { cv[l.dia] = Number(l.media); });
+    var vals = hist.cmj.map(function (l) { return Number(l.media); });
+    var ult = hist.cmj[hist.cmj.length - 1];
+    s += '<div class="cartao ' + (destaque ? 'b4-destaque' : '') + '"><h3>' + (destaque ? 'Meu salto · CMJ (My Jump 2)' : 'Salto (CMJ · My Jump 2)') + '</h3>' +
+      (destaque ? '<div class="grade2" style="margin-bottom:8px"><div class="kpi"><b>' + num(ult.media) + ' cm</b><span>Último CMJ (' + esc(dataBR(ult.dia)) + ')' +
+        (hist.cmj.length > 1 ? ' · ' + (ult.media - hist.cmj[hist.cmj.length - 2].media >= 0 ? '+' : '') + num(ult.media - hist.cmj[hist.cmj.length - 2].media) + ' cm' : '') + '</span></div><div class="kpi"><b>🏆 ' +
+        num(Math.max.apply(null, hist.cmj.map(function (l) { return Number(l.melhor) || 0; }))) + ' cm</b><span>Meu recorde</span></div></div>' : '') +
+      '<p class="sub" style="font-size:12px">Média dos saltos em cm. Quanto mais alto, melhor.</p>' +
+      graficoLinha(cd, cv, { min: Math.floor(Math.min.apply(null, vals) - 3), max: Math.ceil(Math.max.apply(null, vals) + 3), maiorPior: false, cor: '#1D6FB8' }) + '</div>';
+  } else if (destaque) {
+    s += '<div class="cartao b4-destaque"><h3>Meu salto · CMJ (My Jump 2)</h3><p class="sub">Seu primeiro CMJ aparece aqui assim que a comissão lançar.</p></div>';
+  }
+  return s;
+}
+
+function tabelaRespostas(hist, comissao) {
+  var linhas = hist.pre.map(function (l) { return { c: l.carimbo, t: 'Pré', l: l }; }).concat(hist.pos.map(function (l) { return { c: l.carimbo, t: 'Pós', l: l }; }))
+    .sort(function (a, b) { return b.c - a.c; }).slice(0, comissao ? 20 : 8);
+  if (!linhas.length) return '<p class="sub">Sem respostas ainda.</p>';
+  return '<div class="rolavel"><table class="tabela"><tr><th>Dia</th><th>Tipo</th><th>Respostas</th></tr>' + linhas.map(function (x) {
+    var l = x.l, det;
+    if (x.t === 'Pré') {
+      det = (l.hooper_total !== '' ? 'Hooper <b>' + esc(l.hooper_total) + '</b> (sono ' + esc(l.sono) + ', fadiga ' + esc(l.fadiga) + ', estresse ' + esc(l.estresse) + ', dor muscular ' + esc(l.dor_muscular) + ')' + (l.humor !== '' ? ', humor ' + esc(l.humor) : '') + ' · ' : '') +
+        'Recuperação <b>' + esc(l.psr) + '</b>' + (l.dor_resumo ? ' · Dor: ' + esc(l.dor_resumo) : ' · Sem dor') + (l.obs ? '<br><i>“' + esc(l.obs) + '”</i>' : '');
+    } else det = 'Água: esforço <b>' + esc(l.pse) + '</b> · ' + esc(l.duracao_min) + ' min' +
+        (String(l.fez_pf).toUpperCase() === 'SIM' ? ' · PF: esforço <b>' + esc(l.pse_pf) + '</b> · ' + esc(l.duracao_pf) + ' min' : '') + ' · carga <b>' + esc(l.carga_ua) + '</b>' + (l.obs ? '<br><i>“' + esc(l.obs) + '”</i>' : '');
+    return '<tr><td>' + esc(dataBR(l.dia)) + '</td><td><span class="mini">' + x.t + (l.sessao === 'Dobra' ? ' dobra' : '') + '</span></td><td>' + det + '</td></tr>';
+  }).join('') + '</table></div>';
+}
+
+function painelAtleta() {
+  api('painelAtleta', E.token).then(function (r) {
+    var p = r.perfil, h = r.hist;
+    document.body.classList.toggle('b4', !!p.seleto);
+    render('<button class="voltar" id="volta">‹ Voltar</button><div style="display:flex;gap:12px;align-items:center">' + foto(p, true) +
+      '<div><h1>Meu painel</h1><div class="sub">' + esc(p.nome) + ' · ' + esc(p.categoria) + '</div>' + (p.seleto ? '<div style="margin-top:4px;color:#1D6FB8">' + selo4(r.nomeSeleto) + '</div>' : '') + '</div></div>' +
+      (p.seleto ? blocoCmj(h, true) : '') +
+      '<div class="cartao"><h3>Recados da comissão</h3>' + (h.notas.length ? h.notas.map(function (n) {
+        return '<div class="nota"><div class="cab"><span>' + esc(n.autor) + ' · ' + esc(n.funcao) + '</span><span>' + dataBR(n.dia) + '</span></div>' + esc(n.texto) + '</div>';
+      }).join('') : '<p class="sub">Nenhum recado por enquanto.</p>') + '</div>' +
+      blocoGraficos(h, r.hoje.dia) + (p.seleto ? '' : blocoCmj(h, false)) +
+      '<div class="cartao"><h3>Minhas últimas respostas</h3>' + tabelaRespostas(h, false) + '</div>');
+    $('#volta').onclick = homeAtleta;
+  }).catch(function (e) { if (/PAINEL_BLOQUEADO/.test(String(e && e.message))) { aviso('Responda o pré e o pós de hoje para abrir o painel.', true); homeAtleta(); } });
+}
+
+/* ------------------------------------------------------------ comissão */
+function navComissao() {
+  var itens = [['hoje', '◉', 'Hoje'], ['atletas', '👥', 'Atletas'], ['diario', '📓', 'Diário'], ['cmj', '⤒', 'CMJ']];
+  if (E.sessao.papel === 'admin') itens.push(['admin', '⚙', 'Equipe']);
+  var nav = $('#nav'); nav.classList.remove('oculto');
+  nav.innerHTML = itens.map(function (i) { return '<button data-aba="' + i[0] + '" class="' + (E.aba === i[0] ? 'on' : '') + '"><span class="i">' + i[1] + '</span>' + i[2] + '</button>'; }).join('');
+  $$('#nav button').forEach(function (b) {
+    b.onclick = function () {
+      E.aba = b.dataset.aba;
+      if (E.aba === 'admin') telaAdmin(); else if (E.aba === 'cmj') telaCmj(); else if (E.aba === 'diario') telaDiario(); else homeComissao(E.dia);
+    };
+  });
+}
+
+var ORDEM = { vermelho: 0, amarelo: 1, cinza: 2, verde: 3 };
+function homeComissao(dia) {
+  api('inicioComissao', E.token, dia || '').then(function (r) {
+    E.dados = r; E.dia = r.dia; E.equipe = r.equipe; navComissao();
+    if (E.aba === 'atletas') return telaAtletas();
+    var lista = r.atletas, n = lista.length;
+    var preOk = lista.filter(function (a) { return a.preHoje.length; }).length, posOk = lista.filter(function (a) { return a.posHoje.length; }).length;
+    var conta = function (c) { return lista.filter(function (a) { return a.semaforo.cor === c; }).length; };
+    var fisio = lista.filter(function (a) { return a.semaforo.fisio; });
+    var semPre = lista.filter(function (a) { return !a.preHoje.length; }), semPos = lista.filter(function (a) { return a.preHoje.length && !a.posHoje.length; });
+    var grupos = ['Todos'].concat(r.grupos).concat(['★ ' + r.nomeSeleto]); // ★ marca o filtro do grupo seleto
+    var filtrada = lista.filter(function (a) { return E.filtro === 'Todos' || a.grupo === E.filtro || (E.filtro.indexOf('★') === 0 && a.seleto); })
+      .sort(function (a, b) { return ORDEM[a.semaforo.cor] - ORDEM[b.semaforo.cor] || a.nome.localeCompare(b.nome); });
+    render('<div style="display:flex;align-items:end;gap:10px;justify-content:space-between"><div><div class="sub">Olá, ' + esc(E.sessao.nome) + ' · ' + esc(E.sessao.funcao) + '</div><h1>Painel do dia</h1></div>' +
+      '<input type="date" id="dia" value="' + r.dia + '" max="' + r.hoje + '" style="width:auto"></div>' +
+      '<div class="kpis" style="margin-top:10px"><div class="kpi"><b>' + preOk + '/' + n + '</b><span>Pré respondido</span></div><div class="kpi"><b>' + posOk + '/' + n + '</b><span>Pós respondido</span></div>' +
+      '<div class="kpi" style="border-color:#D62828"><b style="color:#D62828">' + conta('vermelho') + '</b><span>Conversar</span></div><div class="kpi" style="border-color:#E9A90A"><b style="color:#B98500">' + conta('amarelo') + '</b><span>Atenção</span></div>' +
+      '<div class="kpi" style="border-color:#2E9E5B"><b style="color:#2E9E5B">' + conta('verde') + '</b><span>Pronto</span></div><div class="kpi"><b>' + fisio.length + '</b><span>Alerta fisio</span></div></div>' +
+      (fisio.length ? '<div class="cartao" style="border:2px solid #D62828"><h3 style="color:#D62828">Fisioterapia · dor articular</h3>' + fisio.map(function (a) { return '<p><b>' + esc(a.nome) + '</b>: ' + esc(a.semaforo.dorResumo) + '</p>'; }).join('') + '</div>' : '') +
+      '<div class="cartao" id="irDiario" style="cursor:pointer' + (r.paraMim ? ';border:2px solid #1D6FB8' : '') + '"><h3>📓 Diário de bordo</h3><p>' + (r.paraMim ? '<b>' + plural(r.paraMim, 'registro encaminhado', 'registros encaminhados') + ' para ' + esc(r.minhaArea) + '</b> nos últimos 7 dias.' : 'Nada encaminhado para ' + esc(r.minhaArea || 'você') + ' nos últimos 7 dias.') + ' <span style="color:#1D6FB8;font-weight:700">Abrir ›</span></p></div>' +
+      '<div class="cartao"><h3>Ainda sem resposta hoje</h3><p><b>Pré:</b> ' + (semPre.length ? semPre.map(function (a) { return esc(primeiroNome(a.nome)); }).join(', ') : 'todos responderam ✓') + '</p>' +
+      '<p><b>Pós:</b> ' + (semPos.length ? semPos.map(function (a) { return esc(primeiroNome(a.nome)); }).join(', ') : (preOk ? 'todos que fizeram o pré já responderam ✓' : '—')) + '</p></div>' +
+      '<div class="cartao"><h3>Duração dos treinos · ' + esc(dataBR(r.dia)) + '</h3><p class="sub" style="font-size:12px">Água: Head Coach. Preparação física: Preparador Físico. Mudar aqui recalcula a carga de quem já respondeu o pós.</p>' +
+      '<div class="grade2" style="grid-template-columns:1fr 1fr">' + [['Principal', 'Água'], ['Principal', 'PF'], ['Dobra', 'Água'], ['Dobra', 'PF']].map(function (x) {
+        var id = x[0] + x[1].replace('Á', 'A'), pode = x[1] === 'PF' ? r.podePf : r.podeAgua, val = (x[1] === 'PF' ? r.duracaoPf : r.duracao)[x[0]];
+        return '<div><label class="rot">' + (x[0] === 'Dobra' ? 'Dobra' : 'Principal') + ' · ' + (x[1] === 'PF' ? 'prep. física' : 'água') + ' (min)</label><div style="display:flex;gap:6px"><input type="number" inputmode="numeric" min="0" max="300" id="dur' + id + '" value="' + esc(val) + '"' + (pode ? '' : ' disabled') + '>' +
+          (pode ? '<button class="btn peq" data-dur="' + id + '" data-ses="' + x[0] + '" data-comp="' + x[1] + '">OK</button>' : '') + '</div></div>';
+      }).join('') + '</div></div>' +
+      blocoGrupos(lista, r.grupos) +
+      '<div class="chips" style="margin:14px 0 4px">' + grupos.map(function (g) { return '<button class="chip ' + (E.filtro === g || (g.indexOf('★') === 0 && E.filtro.indexOf('★') === 0) ? 'on' : '') + '" data-f="' + esc(g) + '">' + esc(g) + '</button>'; }).join('') + '</div>' +
+      filtrada.map(cartaoAtleta).join(''));
+    $('#dia').onchange = function () { homeComissao($('#dia').value); };
+    $('#irDiario').onclick = function () { E.aba = 'diario'; telaDiario(r.paraMim ? { paraMim: true } : {}); };
+    $$('[data-dur]').forEach(function (b) {
+      b.onclick = function () {
+        var x = b.dataset.dur;
+        api('ajustarDuracao', E.token, r.dia, b.dataset.ses, b.dataset.comp, Number($('#dur' + x).value)).then(function () { aviso('Duração salva: ' + $('#dur' + x).value + ' min.'); homeComissao(r.dia); }).catch(function () {});
+      };
+    });
+    $$('[data-f]').forEach(function (b) { b.onclick = function () { E.filtro = b.dataset.f; homeComissao(E.dia); }; });
+    $$('[data-atl]').forEach(function (b) { b.onclick = function () { fichaAtleta(b.dataset.atl); }; });
+  }).catch(function () {});
+}
+
+function cartaoAtleta(a) {
+  var s = a.semaforo;
+  var chips = ['Principal', 'Dobra'].map(function (x) {
+    var pre = a.preHoje.indexOf(x) >= 0, pos = a.posHoje.indexOf(x) >= 0;
+    if (!pre && !pos && x === 'Dobra') return '';
+    return '<span class="mini ' + (pre ? 'ok' : '') + '">pré ' + (x === 'Dobra' ? 'dobra' : '') + (pre ? '✓' : '✗') + '</span><span class="mini ' + (pos ? 'ok' : '') + '">pós ' + (x === 'Dobra' ? 'dobra' : '') + (pos ? '✓' : '✗') + '</span>';
+  }).join('');
+  return '<div class="atl ' + s.cor + '" data-atl="' + esc(a.id) + '">' + foto(a) + '<div class="meio"><b>' + esc(a.nome) + (a.seleto ? ' ' + selo4Mini() : '') + '</b><small>' + esc(a.categoria) + (a.grupo ? ' · ' + esc(a.grupo) : '') + '</small>' +
+    '<div style="margin-top:4px">' + chips + '</div>' + (s.bandeiras.length ? '<div class="band">' + s.bandeiras.map(esc).join(' · ') + '</div>' : '') + '</div>' +
+    '<div style="text-align:right"><span class="pilula p-' + s.cor + '">' + esc(s.status) + '</span>' + (s.fisio ? '<div style="margin-top:4px"><span class="pilula p-vermelho">Fisio</span></div>' : '') +
+    (s.respondeu ? '<div class="sub" style="font-size:11px;margin-top:4px">PSR ' + num(s.psr) + ' · H ' + num(s.hooper) + '</div>' : '') + '</div></div>';
+}
+
+function blocoGrupos(lista, grupos) {
+  var mostrar = grupos.filter(function (g) { return g === 'Meio fundo' || g === 'Velocidade'; });
+  if (mostrar.length < 2) mostrar = grupos.slice(0, 2);
+  var col = mostrar.map(function (g) {
+    var gs = lista.filter(function (a) { return a.grupo === g; }), resp = gs.filter(function (a) { return a.semaforo.respondeu; });
+    var med = function (f) { var v = resp.map(f).filter(function (x) { return x !== null && x !== undefined; }); return v.length ? num(v.reduce(function (s, x) { return s + x; }, 0) / v.length) : '—'; };
+    var carga = gs.length ? num(gs.reduce(function (s, a) { return s + a.carga.semana; }, 0) / gs.length, 0) : '—';
+    return { g: g, n: gs.length, psr: med(function (a) { return a.semaforo.psr; }), hoop: med(function (a) { return a.semaforo.hooper; }), carga: carga,
+             conv: resp.filter(function (a) { return a.semaforo.cor !== 'verde'; }).length };
+  });
+  return '<div class="cartao"><h3>' + esc(col.map(function (c) { return c.g; }).join(' × ')) + '</h3><div class="rolavel"><table class="tabela"><tr><th></th>' + col.map(function (c) { return '<th>' + esc(c.g) + ' (' + c.n + ')</th>'; }).join('') + '</tr>' +
+    '<tr><td>PSR média <span class="sub">(↑ melhor)</span></td>' + col.map(function (c) { return '<td><b>' + c.psr + '</b></td>'; }).join('') + '</tr>' +
+    '<tr><td>Hooper médio <span class="sub">(↓ melhor)</span></td>' + col.map(function (c) { return '<td><b>' + c.hoop + '</b></td>'; }).join('') + '</tr>' +
+    '<tr><td>Carga média 7 dias (UA)</td>' + col.map(function (c) { return '<td><b>' + c.carga + '</b></td>'; }).join('') + '</tr>' +
+    '<tr><td>Em Atenção/Conversar</td>' + col.map(function (c) { return '<td><b>' + c.conv + '</b></td>'; }).join('') + '</tr></table></div></div>';
+}
+
+function telaAtletas() {
+  var r = E.dados;
+  render('<h1>Atletas</h1><input type="search" id="busca" placeholder="Buscar atleta"><div id="lst"></div>');
+  var desenha = function () {
+    var q = $('#busca').value.toLowerCase();
+    $('#lst').innerHTML = r.atletas.filter(function (a) { return a.nome.toLowerCase().indexOf(q) >= 0; }).sort(function (a, b) { return a.nome.localeCompare(b.nome); }).map(cartaoAtleta).join('');
+    $$('[data-atl]').forEach(function (b) { b.onclick = function () { fichaAtleta(b.dataset.atl); }; });
+  };
+  $('#busca').oninput = desenha; desenha();
+}
+
+function fichaAtleta(id) {
+  api('fichaAtleta', E.token, id).then(function (r) {
+    var p = r.perfil, h = r.hist, s = h.semaforo, admin = E.sessao.papel === 'admin';
+    render('<button class="voltar" id="volta">‹ Voltar</button>' +
+      '<div class="cartao escuro cab-ficha">' + foto(p, true) + '<div class="meio"><h1 style="margin:0;font-size:20px">' + esc(p.nome) + '</h1><div class="sub">' + esc(p.categoria) + ' · ' + esc(p.idade) + ' anos na temporada (idade CBDA)' + (p.grupo ? ' · ' + esc(p.grupo) : '') + '</div>' +
+      (p.seleto ? '<div style="margin-top:6px">' + selo4(E.dados.nomeSeleto) + '</div>' : '') + '</div>' +
+      '<div><span class="pilula p-' + s.cor + '">' + esc(s.status) + '</span><div class="sub" style="font-size:11px;margin-top:4px">' + (s.modo === 'individual' ? 'hoje · comparado com o normal do atleta' : s.modo ? 'hoje · cortes fixos (poucos dados ainda)' : 'sem resposta hoje') + '</div></div></div>' +
+      (s.bandeiras.length ? '<div class="cartao"><h3>Por que está assim hoje</h3>' + s.bandeiras.map(function (b) { return '<p>• ' + esc(b) + '</p>'; }).join('') + (s.dorResumo ? '<p class="sub">Dor: ' + esc(s.dorResumo) + '</p>' : '') + '</div>' : '') +
+      '<div class="cartao"><h3>📓 Diário de bordo · ' + esc(primeiroNome(p.nome)) + '</h3>' + formDiarioHtml(id) +
+      (h.notas.length ? h.notas.map(function (n) { return notaHtml(n, false); }).join('') : '<p class="sub" style="margin-top:10px">Nenhum registro ainda.</p>') + '</div>' +
+      blocoGraficos(h, E.dados.hoje || r.hoje.dia) + blocoCmj(h, !!p.seleto) +
+      '<div class="cartao"><h3>Últimas respostas</h3>' + tabelaRespostas(h, true) + '</div>' +
+      '<div class="cartao"><h3>Carga</h3><p>Semana: <b>' + h.carga.semana + ' UA</b> · anterior: ' + h.carga.anterior + ' UA · dias de treino: ' + h.carga.diasTreino +
+      (h.carga.monotonia !== null ? ' · monotonia <b>' + (h.carga.monotonia >= 9.99 ? 'máxima' : num(h.carga.monotonia, 2)) + '</b> · strain <b>' + num(h.carga.strain, 0) + '</b>' : ' · monotonia só com 3+ dias de treino') + '</p></div>' +
+      '<div class="cartao"><h3>Acesso</h3><div class="linha-btn"><button class="btn claro" id="reset">Resetar senha do atleta</button>' +
+      (admin ? '<button class="btn ' + (p.seleto ? 'claro' : 'verm') + '" id="seleto">' + (p.seleto ? 'Tirar do ' : 'Incluir no ') + esc(E.dados.nomeSeleto || 'grupo seleto') + '</button>' : '') + '</div></div>');
+    $('#volta').onclick = function () { homeComissao(E.dia); };
+    ligarFormDiario(id, function () { fichaAtleta(id); });
+    ligarNotas(function () { fichaAtleta(id); });
+    $('#reset').onclick = function () { confirmar('Apagar a senha de ' + p.nome + '? No próximo acesso o atleta cria uma nova.').then(function (sim) { if (sim) api('resetarPin', E.token, 'atleta', id).then(function (m) { aviso(m); }).catch(function () {}); }); };
+    if (admin) $('#seleto').onclick = function () {
+      confirmar((p.seleto ? 'Tirar ' + p.nome + ' do ' : 'Incluir ' + p.nome + ' no ') + E.dados.nomeSeleto + '?' + (p.seleto ? ' O histórico de CMJ fica guardado.' : '')).then(function (sim) {
+        if (sim) api('definirSeleto', E.token, id, !p.seleto, E.dia).then(function (d) { E.dados = d; fichaAtleta(id); }).catch(function () {});
+      });
+    };
+  }).catch(function () {});
+}
+
+/* ------------------------------------------------------------ diário de bordo (como no SIM 1) */
+var D_AREAS = ['Água', 'Preparação Física', 'Fisioterapia'];
+var D_TEMAS = ['Técnica', 'Carga / fadiga', 'Dor / lesão', 'Comportamento', 'Outro'];
+var D_ENCAM = ['Ninguém', 'Água', 'Preparação Física', 'Fisioterapia'];
+function minhaArea() { return { 'Preparador Físico': 'Preparação Física', 'Fisioterapeuta': 'Fisioterapia' }[E.sessao.funcao] || 'Água'; }
+function chipsHtml(grupo, lista, marcado) {
+  return '<div class="chips" data-g="' + grupo + '" style="margin:6px 0 2px">' + lista.map(function (x) { return '<button type="button" class="chip azul ' + (x === marcado ? 'on' : '') + '" data-v="' + esc(x) + '">' + esc(x) + '</button>'; }).join('') + '</div>';
+}
+/** Formulário do diário. atletaFixo = id (na ficha) ou vazio (aba Diário: escolhe atleta ou Equipe toda). */
+function formDiarioHtml(atletaFixo) {
+  var atls = (E.dados && E.dados.atletas || []).slice().sort(function (a, b) { return a.nome.localeCompare(b.nome); });
+  return (atletaFixo ? '' : '<label class="rot">Atleta</label><select id="dAtl"><option value="">Escolha…</option><option value="EQUIPE">Equipe toda</option>' +
+      atls.map(function (a) { return '<option value="' + esc(a.id) + '">' + esc(a.nome) + '</option>'; }).join('') + '</select>') +
+    '<label class="rot">Sua área</label>' + chipsHtml('area', D_AREAS, minhaArea()) +
+    '<label class="rot">Tema</label>' + chipsHtml('tema', D_TEMAS, '') +
+    '<label class="rot">Observação</label><textarea id="dTxt" rows="3" maxlength="2000" placeholder="Ex.: boa frequência de braçadas no 100 livre, mas fadigou no final do medley."></textarea>' +
+    '<label class="rot">Encaminhar para</label>' + chipsHtml('enc', D_ENCAM, 'Ninguém') +
+    '<div class="interruptor" id="dVis" style="margin-top:8px"><span class="tr"></span><span><b id="dVisTxt">🔒 Só a comissão vê</b><br><span class="sub" style="font-size:12px">Ligue para o atleta ver no painel dele. Registro da equipe toda fica só com a comissão.</span></span></div>' +
+    '<button class="btn largo" id="dSalva" style="margin-top:10px">Salvar no diário</button>';
+}
+function ligarFormDiario(atletaFixo, depois) {
+  var v = { area: minhaArea(), tema: '', enc: 'Ninguém' }, visivel = false;
+  $$('[data-g]').forEach(function (g) {
+    $$('button', g).forEach(function (b) { b.onclick = function () { v[g.dataset.g] = b.dataset.v; $$('button', g).forEach(function (x) { x.classList.toggle('on', x === b); }); }; });
+  });
+  var equipe = function () { return !atletaFixo && $('#dAtl').value === 'EQUIPE'; };
+  var pinta = function () { if (equipe()) visivel = false; $('#dVis').classList.toggle('on', visivel); $('#dVis').style.opacity = equipe() ? .45 : 1; $('#dVisTxt').textContent = visivel ? '👁 O atleta vai ver no painel' : '🔒 Só a comissão vê'; };
+  if (!atletaFixo) $('#dAtl').onchange = pinta;
+  $('#dVis').onclick = function () { if (equipe()) return aviso('Registro da equipe toda fica só com a comissão.', true); visivel = !visivel; pinta(); };
+  $('#dSalva').onclick = function () {
+    var atl = atletaFixo || $('#dAtl').value;
+    if (!atl) return aviso('Escolha o atleta ou "Equipe toda".', true);
+    if (!v.tema) return aviso('Marque o tema.', true);
+    if (!$('#dTxt').value.trim()) return aviso('Escreva a observação.', true);
+    api('salvarAnotacao', E.token, { atletaId: atl, area: v.area, tema: v.tema, texto: $('#dTxt').value, encaminhar: v.enc, visivel: visivel })
+      .then(function () { aviso('Registro salvo no diário.'); depois(); }).catch(function () {});
+  };
+}
+function notaHtml(n, comAtleta) {
+  var pode = E.sessao.papel === 'admin' || n.autorId === E.sessao.id, equipe = n.atletaId === 'EQUIPE';
+  return '<div class="nota ' + (n.visivel ? '' : 'priv') + '"><div class="cab"><span>' + (comAtleta ? '<b style="color:#111">' + esc(n.nome) + '</b> · ' : '') + esc(n.autor) + ' · ' + esc(n.area) + ' · ' + dataBR(n.dia) + (n.hora ? ' ' + esc(n.hora) : '') + '</span><span>' + (n.visivel ? '👁 atleta vê' : '🔒 só comissão') + '</span></div>' +
+    '<div style="margin:2px 0 4px">' + (n.tema ? '<span class="tag">' + esc(n.tema) + '</span>' : '') + (n.encaminhar && n.encaminhar !== 'Ninguém' ? '<span class="tag enc">→ ' + esc(n.encaminhar) + '</span>' : '') + '</div>' + esc(n.texto) +
+    (pode ? '<div style="margin-top:6px;display:flex;gap:6px">' + (equipe ? '' : '<button class="btn claro peq" data-vis="' + esc(n.id) + '">' + (n.visivel ? 'Esconder do atleta' : 'Mostrar ao atleta') + '</button>') + '<button class="btn claro peq" data-apaga="' + esc(n.id) + '">Apagar</button></div>' : '') + '</div>';
+}
+function ligarNotas(depois) {
+  $$('[data-vis]').forEach(function (b) { b.onclick = function () { api('alterarAnotacao', E.token, b.dataset.vis, 'visibilidade').then(depois).catch(function () {}); }; });
+  $$('[data-apaga]').forEach(function (b) { b.onclick = function () { confirmar('Apagar este registro do diário?').then(function (sim) { if (sim) api('alterarAnotacao', E.token, b.dataset.apaga, 'apagar').then(depois).catch(function () {}); }); }; });
+}
+function telaDiario(filtro) {
+  filtro = filtro || E.filtroDiario || {}; E.filtroDiario = filtro;
+  navComissao();
+  var pronto = E.dados ? Promise.resolve() : api('inicioComissao', E.token, '').then(function (r) { E.dados = r; });
+  pronto.then(function () { return api('listarDiario', E.token, filtro); }).then(function (r) {
+    var atls = E.dados.atletas.slice().sort(function (a, b) { return a.nome.localeCompare(b.nome); });
+    render('<h1>📓 Diário de bordo</h1><p class="sub">Registro rápido de campo. <b>Uso interno:</b> pode conter dado de saúde do atleta.</p>' +
+      '<div class="cartao"><h3>Novo registro</h3>' + formDiarioHtml('') + '</div>' +
+      '<div class="cartao"><h3>Registros · últimos 60 dias</h3><div class="chips" style="margin-bottom:8px">' +
+      '<button class="chip ' + (!filtro.paraMim ? 'on' : '') + '" data-fd="todos">Todos</button><button class="chip ' + (filtro.paraMim ? 'on' : '') + '" data-fd="mim">Encaminhados para ' + esc(r.minhaArea) + '</button></div>' +
+      '<select id="fdAtl"><option value="">Todos os atletas</option><option value="EQUIPE"' + (filtro.atleta === 'EQUIPE' ? ' selected' : '') + '>Equipe toda</option>' + atls.map(function (a) { return '<option value="' + esc(a.id) + '"' + (filtro.atleta === a.id ? ' selected' : '') + '>' + esc(a.nome) + '</option>'; }).join('') + '</select>' +
+      (r.itens.length ? r.itens.map(function (n) { return notaHtml(n, true); }).join('') : '<p class="sub" style="margin-top:10px">Nenhum registro com esse filtro.</p>') + '</div>');
+    ligarFormDiario('', function () { telaDiario(filtro); });
+    ligarNotas(function () { telaDiario(filtro); });
+    $$('[data-fd]').forEach(function (b) { b.onclick = function () { telaDiario({ paraMim: b.dataset.fd === 'mim', atleta: filtro.atleta }); }; });
+    $('#fdAtl').onchange = function () { telaDiario({ paraMim: filtro.paraMim, atleta: $('#fdAtl').value }); };
+  }).catch(function () {});
+}
+
+function telaCmj() {
+  var r = E.dados, admin = E.sessao.papel === 'admin';
+  var sel = r.atletas.filter(function (a) { return a.seleto; });
+  navComissao();
+  render('<h1>CMJ · My Jump 2</h1><p class="sub">Só para o grupo <b>' + esc(r.nomeSeleto) + '</b>. Quem sair do grupo mantém o histórico guardado.</p>' +
+    '<div class="cartao"><label class="rot">Atleta</label><select id="cmjAtl"><option value="">Escolha…</option>' + sel.map(function (a) { return '<option value="' + esc(a.id) + '">' + esc(a.nome) + '</option>'; }).join('') + '</select>' +
+    '<label class="rot">Altura dos saltos em cm (preencha 2 ou 3)</label><div class="grade2" style="grid-template-columns:repeat(3,1fr)">' +
+    [1, 2, 3].map(function (i) { return '<input type="text" inputmode="decimal" id="s' + i + '" placeholder="Salto ' + i + '">'; }).join('') + '</div>' +
+    '<button class="btn azul largo" id="salvaCmj" style="margin-top:12px">Salvar CMJ</button></div>' +
+    '<div class="cartao"><h3>' + esc(r.nomeSeleto) + ' · ' + plural(sel.length, 'atleta', 'atletas') + '</h3>' + (sel.map(function (a) { return '<div class="atl b4" data-atl="' + esc(a.id) + '">' + foto(a) + '<div class="meio"><b>' + esc(a.nome) + '</b><small>' + esc(a.categoria) + '</small></div></div>'; }).join('') || '<p class="sub">Ninguém no grupo ainda.</p>') +
+    (admin ? '<button class="btn claro largo" id="gerSel" style="margin-top:8px">Gerenciar quem está no grupo</button>' : '<p class="sub" style="font-size:12px">Só o Head Coach muda quem está no grupo.</p>') + '</div>');
+  $('#salvaCmj').onclick = function () {
+    var id = $('#cmjAtl').value; if (!id) return aviso('Escolha o atleta.', true);
+    api('salvarCmj', E.token, { atletaId: id, s1: $('#s1').value, s2: $('#s2').value, s3: $('#s3').value }).then(function (x) { aviso(x.nome + ': média ' + num(x.media) + ' cm (melhor ' + num(x.melhor) + ' cm)'); $$('#s1,#s2,#s3').forEach(function (i) { i.value = ''; }); }).catch(function () {});
+  };
+  $$('[data-atl]').forEach(function (b) { b.onclick = function () { fichaAtleta(b.dataset.atl); }; });
+  if (admin) $('#gerSel').onclick = gerenciarSeleto;
+}
+
+function gerenciarSeleto() {
+  var r = E.dados;
+  var n = r.atletas.filter(function (a) { return a.seleto; }).length;
+  render('<button class="voltar" id="volta">‹ Voltar</button><h1>' + esc(r.nomeSeleto) + '</h1><p class="sub"><b>' + plural(n, 'atleta', 'atletas') + ' no grupo.</b> Toque para incluir ou tirar. O nome do grupo muda em Admin › Config.</p>' +
+    '<div class="cartao">' + r.atletas.slice().sort(function (a, b) { return a.nome.localeCompare(b.nome); }).map(function (a) {
+      return '<div class="interruptor ' + (a.seleto ? 'on' : '') + '" data-sel="' + esc(a.id) + '" style="margin:6px 0"><span class="tr"></span>' + foto(a) + '<span><b>' + esc(a.nome) + '</b><br><span class="sub" style="font-size:12px">' + esc(a.categoria) + '</span></span></div>';
+    }).join('') + '</div>');
+  $('#volta').onclick = telaCmj;
+  $$('[data-sel]').forEach(function (b) {
+    b.onclick = function () {
+      var a = r.atletas.filter(function (x) { return x.id === b.dataset.sel; })[0];
+      confirmar((a.seleto ? 'Tirar ' + a.nome + ' do ' : 'Incluir ' + a.nome + ' no ') + r.nomeSeleto + '?').then(function (sim) {
+        if (sim) api('definirSeleto', E.token, a.id, !a.seleto, E.dia).then(function (d) { E.dados = d; gerenciarSeleto(); }).catch(function () {});
+      });
+    };
+  });
+}
+
+/* ------------------------------------------------------------ admin (Head Coach) */
+function telaAdmin(sub) {
+  sub = sub || 'atletas';
+  navComissao();
+  var carregar = E.admin ? Promise.resolve(E.admin) : api('adminDados', E.token);
+  carregar.then(function (d) {
+    E.admin = d;
+    var abas = '<div class="abas">' + [['atletas', 'Atletas'], ['bloco4', esc(d.nomeSeleto)], ['importar', 'Importar'], ['config', 'Config.']].map(function (x) { return '<button data-s="' + x[0] + '" class="' + (sub === x[0] ? 'on' : '') + '">' + x[1] + '</button>'; }).join('') + '</div>';
+    var corpo = sub === 'importar' ? telaImportar() : sub === 'config' ? telaConfig(d) : sub === 'bloco4' ? listaSeletoAdmin(d) : listaAdmin(d);
+    render('<h1>Equipe</h1><p class="sub">Cadastrar, editar e excluir atletas, e montar o ' + esc(d.nomeSeleto) + '. Só o Head Coach vê esta área.</p>' + abas + corpo);
+    $$('[data-s]').forEach(function (b) { b.onclick = function () { telaAdmin(b.dataset.s); }; });
+    if (sub === 'atletas') ligarListaAdmin(d); else if (sub === 'importar') ligarImportar(); else if (sub === 'bloco4') ligarSeletoAdmin(d); else ligarConfig(d);
+  }).catch(function () {});
+}
+
+function listaSeletoAdmin(d) {
+  var ativos = d.atletas.filter(function (a) { return a.ativo; });
+  var n = ativos.filter(function (a) { return a.seleto; }).length;
+  return '<div class="cartao b4-cab" style="margin-top:10px"><h3>' + esc(d.nomeSeleto) + ' · ' + plural(n, 'atleta', 'atletas') + '</h3><p class="sub" style="font-size:12px">Toque para incluir ou tirar. Só quem está no grupo faz o CMJ; quem sai mantém o histórico guardado. O nome do grupo muda em Config.</p></div>' +
+    '<div class="cartao">' + ativos.map(function (a) {
+      return '<div class="interruptor ' + (a.seleto ? 'on' : '') + '" data-sel="' + esc(a.id) + '" style="margin:6px 0"><span class="tr"></span>' + foto(a) + '<span><b>' + esc(a.nome) + '</b><br><span class="sub" style="font-size:12px">' + esc(a.categoria) + (a.grupo ? ' · ' + esc(a.grupo) : '') + '</span></span></div>';
+    }).join('') + '</div>';
+}
+
+function ligarSeletoAdmin(d) {
+  $$('[data-sel]').forEach(function (b) {
+    b.onclick = function () {
+      var a = d.atletas.filter(function (x) { return x.id === b.dataset.sel; })[0];
+      confirmar((a.seleto ? 'Tirar ' + a.nome + ' do ' : 'Incluir ' + a.nome + ' no ') + d.nomeSeleto + '?' + (a.seleto ? ' O histórico de CMJ fica guardado.' : '')).then(function (sim) {
+        if (sim) api('definirSeleto', E.token, a.id, !a.seleto, E.dia).then(function (r) { E.dados = r; E.admin = null; telaAdmin('bloco4'); }).catch(function () {});
+      });
+    };
+  });
+}
+
+function listaAdmin(d) {
+  return '<button class="btn verm largo" id="novo">+ Cadastrar atleta</button><div id="formAtl"></div>' +
+    '<div class="cartao"><h3>' + d.atletas.length + ' atletas · temporada ' + d.temporada + '</h3><div class="rolavel"><table class="tabela"><tr><th>Nome</th><th>Nasc.</th><th>Categoria</th><th>Grupo</th><th></th></tr>' +
+    d.atletas.map(function (a) {
+      return '<tr style="' + (a.ativo ? '' : 'opacity:.5') + '"><td><b>' + esc(a.nome) + '</b>' + (a.seleto ? ' ★' : '') + '<br><span class="sub" style="font-size:11px">' + (a.temPin ? 'com senha' : 'sem senha') + (a.ativo ? '' : ' · inativo') + '</span></td><td>' + dataBR(a.nascimento) + '/' + String(a.nascimento).slice(0, 4) + '</td><td>' + esc(a.categoria) + '</td><td>' + esc(a.grupo) + '</td><td><button class="btn claro peq" data-ed="' + esc(a.id) + '">Editar</button></td></tr>';
+    }).join('') + '</table></div></div>' +
+    '<div class="cartao"><h3>Comissão</h3>' + d.comissao.map(function (c) { return '<p style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span><b>' + esc(c.nome) + '</b> · ' + esc(c.funcao) + (c.papel === 'admin' ? ' (admin)' : '') + '<br><span class="sub" style="font-size:11px">' + (c.temPin ? 'com senha' : 'sem senha') + '</span></span>' + (c.papel !== 'admin' ? '<button class="btn claro peq" data-rc="' + esc(c.id) + '">Resetar senha</button>' : '') + '</p>'; }).join('') +
+    '<p class="sub" style="font-size:12px">Para mudar nomes ou funções da comissão, edite a aba Comissao da planilha.</p></div>' +
+    '<div class="cartao"><h3>Categorias CBDA · temporada ' + d.temporada + '</h3><p class="sub" style="font-size:12px">Idade no ano = ' + d.temporada + ' − ano de nascimento. Para mudar, edite a aba Categorias da planilha.</p><table class="tabela"><tr><th>Idade</th><th>Categoria</th><th>Nascidos em</th></tr>' +
+    d.categorias.map(function (c) { return '<tr><td>' + (c.min === c.max ? c.min : c.min + '–' + (c.max >= 99 ? '+' : c.max)) + '</td><td>' + esc(c.rotulo) + '</td><td>' + (c.min === c.max ? d.temporada - c.min : (c.max >= 99 ? '≤ ' + (d.temporada - c.min) : (d.temporada - c.max) + '–' + (d.temporada - c.min))) + '</td></tr>'; }).join('') + '</table></div>';
+}
+
+function ligarListaAdmin(d) {
+  var form = function (a) {
+    a = a || { ativo: true };
+    $('#formAtl').innerHTML = '<div class="cartao"><h2>' + (a.id ? 'Editar atleta' : 'Novo atleta') + '</h2>' +
+      '<label class="rot">Nome completo</label><input type="text" id="fNome" value="' + esc(a.nome || '') + '">' +
+      '<label class="rot">Apelido: como gosta de ser chamado/a (opcional)</label><input type="text" id="fApel" value="' + esc(a.apelido || '') + '">' +
+      '<div class="grade2"><div><label class="rot">Nascimento</label><input type="date" id="fNasc" value="' + esc(a.nascimento || '') + '"></div>' +
+      '<div><label class="rot">Sexo</label><select id="fSexo"><option value="">—</option><option ' + (a.sexo === 'F' ? 'selected' : '') + ' value="F">Feminino</option><option ' + (a.sexo === 'M' ? 'selected' : '') + ' value="M">Masculino</option></select></div></div>' +
+      '<label class="rot">Grupo de treino</label><select id="fGrupo"><option value="">Sem grupo</option>' + d.grupos.map(function (g) { return '<option ' + (a.grupo === g ? 'selected' : '') + '>' + esc(g) + '</option>'; }).join('') + '</select>' +
+      '<p class="sub" id="fCat" style="margin-top:8px"></p>' +
+      (a.id ? '<label class="interruptor ' + (a.ativo ? 'on' : '') + '" id="fAtivo" style="margin-top:8px"><span class="tr"></span><span><b>Ativo</b><br><span class="sub" style="font-size:12px">Inativo some do login e do painel; os dados ficam guardados.</span></span></label>' : '') +
+      '<div class="linha-btn" style="margin-top:12px"><button class="btn claro" id="fCanc">Cancelar</button><button class="btn verm" id="fSalva">Salvar</button></div>' +
+      (a.id ? '<button class="btn claro largo" id="fExclui" style="margin-top:10px;color:#D62828;border-color:#D62828">Excluir atleta</button>' : '') + '</div>';
+    var ativo = a.ativo !== false;
+    var mostraCat = function () {
+      var ano = Number(($('#fNasc').value || '').slice(0, 4));
+      var c = ano ? categoriaPorNascimento($('#fNasc').value, d.temporada, d.categorias) : null;
+      $('#fCat').textContent = c ? 'Categoria em ' + d.temporada + ': ' + c.rotulo + ' (' + c.idade + ' anos no ano)' : '';
+    };
+    $('#fNasc').oninput = mostraCat; mostraCat();
+    if (a.id) $('#fAtivo').onclick = function () { ativo = !ativo; $('#fAtivo').classList.toggle('on', ativo); };
+    $('#fCanc').onclick = function () { $('#formAtl').innerHTML = ''; };
+    if (a.id) $('#fExclui').onclick = function () {
+      confirmar('Excluir ' + a.nome + ' do cadastro? O atleta some do login e das listas. As respostas já enviadas continuam guardadas na planilha. Se for só uma pausa, prefira desligar "Ativo".').then(function (sim) {
+        if (sim) api('excluirAtleta', E.token, a.id).then(function (nd) { E.admin = nd; aviso(a.nome + ' excluído do cadastro.'); telaAdmin('atletas'); api('inicioComissao', E.token, E.dia || '').then(function (r) { E.dados = r; }).catch(function () {}); }).catch(function () {});
+      });
+    };
+    $('#fSalva').onclick = function () {
+      api('salvarAtleta', E.token, { id: a.id || '', nome: $('#fNome').value, apelido: $('#fApel').value, nascimento: $('#fNasc').value, sexo: $('#fSexo').value, grupo: $('#fGrupo').value, ativo: ativo })
+        .then(function (nd) { E.admin = nd; aviso('Atleta salvo.'); telaAdmin('atletas'); }).catch(function () {});
+    };
+    $('#formAtl').scrollIntoView({ behavior: 'smooth' });
+  };
+  $('#novo').onclick = function () { form(); };
+  $$('[data-ed]').forEach(function (b) { b.onclick = function () { form(d.atletas.filter(function (a) { return a.id === b.dataset.ed; })[0]); }; });
+  $$('[data-rc]').forEach(function (b) { b.onclick = function () { confirmar('Apagar a senha deste membro da comissão?').then(function (sim) { if (sim) api('resetarPin', E.token, 'comissao', b.dataset.rc).then(function (m) { aviso(m); E.admin = null; telaAdmin('atletas'); }).catch(function () {}); }); }; });
+}
+
+var COLS_MODELO = ['nome', 'apelido', 'nascimento', 'sexo', 'grupo'];
+function telaImportar() {
+  return '<div class="cartao"><h2>Importar atletas de uma planilha</h2><ol class="sub" style="padding-left:18px"><li>Baixe o modelo e preencha uma linha por atleta.</li><li>Envie o arquivo (.xlsx, .xls ou .csv).</li><li>Confira a prévia e confirme. Quem já está cadastrado (mesmo nome) não é duplicado.</li></ol>' +
+    '<p class="sub" style="font-size:12px">Colunas: <b>nome</b> (completo), <b>apelido</b> (opcional), <b>nascimento</b> (dd/mm/aaaa), <b>sexo</b> (F ou M), <b>grupo</b> (opcional).</p>' +
+    '<div class="linha-btn"><button class="btn claro" id="baixaModelo">⬇ Baixar modelo</button><button class="btn azul" id="escolheArq">⬆ Enviar planilha</button></div><input type="file" id="arqImp" class="oculto" accept=".xlsx,.xls,.csv"></div><div id="previa"></div>';
+}
+
+/** CSV: tenta UTF-8; se vierem caracteres quebrados, relê como Windows-1252 (CSV salvo pelo Excel no Brasil). */
+function lerTexto(arq, cod) {
+  return new Promise(function (ok, falha) {
+    var fr = new FileReader();
+    fr.onload = function () { ok(fr.result); };
+    fr.onerror = falha;
+    fr.readAsText(arq, cod);
+  });
+}
+
+function lerPlanilha(arq) {
+  if (/\.csv$/i.test(arq.name)) {
+    return lerTexto(arq, 'UTF-8').then(function (t) { return t.indexOf('\uFFFD') >= 0 ? lerTexto(arq, 'windows-1252') : t; })
+      .then(function (t) { return converterLinhas(XLSX.read(t.replace(/^\uFEFF/, ''), { type: 'string', raw: true })); });
+  }
+  return new Promise(function (ok, falha) {
+    var fr = new FileReader();
+    fr.onload = function () {
+      try { ok(converterLinhas(XLSX.read(new Uint8Array(fr.result), { type: 'array' }))); } catch (e) { falha(e); } // datas seguem como número do Excel; o servidor converte
+    };
+    fr.readAsArrayBuffer(arq);
+  });
+}
+
+function converterLinhas(wb) {
+        var ws = wb.Sheets[wb.SheetNames[0]];
+        var linhas = XLSX.utils.sheet_to_json(ws, { defval: '', raw: true });
+        return linhas.map(function (l) {
+          var o = {};
+          Object.keys(l).forEach(function (k) {
+            var c = k.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+            if (/^(nome|atleta)/.test(c)) o.nome = l[k];
+            else if (/apelido|chamad/.test(c)) o.apelido = l[k];
+            else if (/nasc/.test(c) || (/^data$/.test(c) && o.nascimento === undefined)) o.nascimento = l[k];
+            else if (/^sexo|genero/.test(c)) o.sexo = l[k];
+            else if (/grupo/.test(c)) o.grupo = l[k];
+          });
+          return o;
+        }).filter(function (o) { return Object.keys(o).length; });
+}
+
+function ligarImportar() {
+  $('#baixaModelo').onclick = function () {
+    var ws = XLSX.utils.aoa_to_sheet([COLS_MODELO, ['Maria Exemplo da Silva', 'Mari', '15/03/2012', 'F', 'Velocidade']]);
+    ws['!cols'] = [{ wch: 32 }, { wch: 14 }, { wch: 14 }, { wch: 6 }, { wch: 14 }];
+    var wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Atletas');
+    XLSX.writeFile(wb, 'modelo-atletas-SIM2.xlsx');
+  };
+  $('#escolheArq').onclick = function () { $('#arqImp').click(); };
+  $('#arqImp').onchange = function (ev) {
+    var arq = ev.target.files[0]; if (!arq) return;
+    lerPlanilha(arq).then(function (linhas) {
+      if (!linhas.length) return aviso('Não achei linhas com as colunas do modelo.', true);
+      api('importarAtletas', E.token, linhas, false).then(function (r) {
+        var novos = r.previa.filter(function (x) { return x.situacao === 'novo'; }).length;
+        var cor = { novo: 'p-verde', duplicado: 'p-cinza', erro: 'p-vermelho' };
+        $('#previa').innerHTML = '<div class="cartao"><h2>Prévia</h2><p><b>' + novos + '</b> novos · ' + r.previa.filter(function (x) { return x.situacao === 'duplicado'; }).length + ' já existentes · ' + r.previa.filter(function (x) { return x.situacao === 'erro'; }).length + ' com erro</p>' +
+          '<div class="rolavel"><table class="tabela"><tr><th>Linha</th><th>Atleta</th><th>Situação</th></tr>' +
+          r.previa.map(function (x) { return '<tr><td>' + x.linha + '</td><td><b>' + esc(x.nome || '—') + '</b><br><span class="sub" style="font-size:12px">' + (x.nascimento ? dataBR(x.nascimento) + '/' + x.nascimento.slice(0, 4) : 'sem data') + ' · ' + esc(x.sexo || '?') + (x.categoria ? ' · ' + esc(x.categoria) : '') + (x.grupo ? ' · ' + esc(x.grupo) : '') + '</span></td><td><span class="pilula ' + cor[x.situacao] + '">' + esc(x.situacao) + '</span>' + (x.aviso ? '<br><span class="sub" style="font-size:11px">' + esc(x.aviso) + '</span>' : '') + '</td></tr>'; }).join('') +
+          '</table></div><button class="btn verm largo" id="confImp" ' + (novos ? '' : 'disabled') + ' style="margin-top:10px">Importar ' + plural(novos, 'atleta', 'atletas') + '</button></div>';
+        if (novos) $('#confImp').onclick = function () {
+          api('importarAtletas', E.token, linhas, true).then(function (f) { E.admin = f.dados; aviso(f.importados === 1 ? '1 atleta importado.' : f.importados + ' atletas importados.'); telaAdmin('atletas'); }).catch(function () {});
+        };
+      }).catch(function () {});
+    }).catch(function () { aviso('Não consegui ler esse arquivo. Use o modelo (.xlsx ou .csv).', true); });
+    ev.target.value = '';
+  };
+}
+
+var ROT_CFG = { NOME_EQUIPE: 'Nome da equipe (rodapé)', NOME_GRUPO_SELETO: 'Nome do grupo seleto', TEMPORADA: 'Temporada (ano da categoria CBDA)', GRUPOS: 'Grupos de treino (separados por vírgula)',
+  DURACAO_PRINCIPAL_SEG: 'Água no principal · segunda (min)', DURACAO_PRINCIPAL_TER: 'Água no principal · terça (min)', DURACAO_PRINCIPAL_QUA: 'Água no principal · quarta (min)', DURACAO_PRINCIPAL_QUI: 'Água no principal · quinta (min)', DURACAO_PRINCIPAL_SEX: 'Água no principal · sexta (min)', DURACAO_PRINCIPAL_SAB: 'Água no principal · sábado (min)', DURACAO_PRINCIPAL_DOM: 'Água no principal · domingo (min)', DURACAO_DOBRA: 'Água na dobra (min, padrão)',
+  DURACAO_PF_PRINCIPAL: 'Preparação física no treino principal (min, padrão)', DURACAO_PF_DOBRA: 'Preparação física na dobra (min, padrão)', JANELA_DIAS: 'Dias de histórico do semáforo',
+  MIN_RESPOSTAS: 'Respostas mínimas para comparar com o normal do atleta', HOOPER_ITEM_ALERTA: 'Item do Hooper que conta como extremo (1–7)',
+  PSR_VERMELHO: 'PSR para Conversar (igual ou abaixo)', PSR_AMARELO: 'PSR para Atenção (igual ou abaixo)', DOR_FORTE: 'Dor forte a partir de (1–10)',
+  CMJ_NO_SEMAFORO: 'Queda do CMJ entra no semáforo? (SIM ou NAO)', CMJ_QUEDA_PCT: 'Queda do CMJ que vira alerta (%)' };
+function telaConfig(d) {
+  return '<div class="cartao"><h2>Configurações</h2>' + d.config.map(function (c) {
+    return '<label class="rot">' + esc(ROT_CFG[c.chave] || c.chave) + '</label><input type="text" data-cfg="' + esc(c.chave) + '" value="' + esc(c.valor) + '"><div class="sub" style="font-size:11.5px">' + esc(c.explicacao) + '</div>';
+  }).join('') + '<button class="btn verm largo" id="salvaCfg" style="margin-top:14px">Salvar configurações</button></div>';
+}
+function ligarConfig() {
+  $('#salvaCfg').onclick = function () {
+    var p = {}; $$('[data-cfg]').forEach(function (i) { p[i.dataset.cfg] = i.value; });
+    api('salvarConfig', E.token, p).then(function (d) { E.admin = d; aviso('Configurações salvas.'); }).catch(function () {});
+  };
+}
+
+/* ------------------------------------------------------------ início */
+(function iniciar() {
+  topo();
+  try {
+    var s = JSON.parse(sessionStorage.getItem('sim2') || 'null');
+    if (s && s.token) { E.token = s.token; E.sessao = s.sessao; topo(); return s.sessao.tipo === 'atleta' ? homeAtleta() : homeComissao(); }
+  } catch (e) {}
+  telaLogin();
+})();
+</script>
