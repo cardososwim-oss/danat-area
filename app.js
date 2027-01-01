@@ -75,7 +75,8 @@ const E = {
   tela: 'semana', aberto: null, folha: null,
   login: { aba: 'entrar', treinador: false, erro: '', ok: '' },
   // treinador
-  T: { alunos: [], semanas: [], regs: [], codigo: '', aba: 'semana', alunoSel: null, pub: [], confirmar: null }
+  T: { alunos: [], semanas: [], regs: [], codigo: '', aba: 'semana', alunoSel: null, pub: [], confirmar: null, cfg: {}, cob: {}, pags: [], st: {}, editVal: null },
+  mens: null, pix: false
 };
 
 // ---------- Ícones ----------
@@ -84,8 +85,169 @@ const ICON = {
   treinos: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 16c2 0 2-1.5 4-1.5S8 16 10 16s2-1.5 4-1.5 2 1.5 4 1.5 2-1.5 4-1.5"/><path d="M2 20c2 0 2-1.5 4-1.5S8 20 10 20s2-1.5 4-1.5 2 1.5 4 1.5 2-1.5 4-1.5"/><circle cx="15" cy="6" r="2"/><path d="M5 12l4-4 3 2 2-2"/></svg>',
   hist: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
   alunos: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6"/><path d="M16 4a3 3 0 010 6M21 20c0-2.6-1.6-4.8-4-5.6"/></svg>',
+  mens: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2" y="6" width="20" height="13" rx="2"/><circle cx="12" cy="12.5" r="2.5"/><path d="M6 9.5v.01M18 15.5v.01"/></svg>',
   pub: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 16V4M6 10l6-6 6 6M4 20h16"/></svg>'
 };
+
+
+// ================= MENSALIDADE (Pix, dia de vencimento, bloqueio) =================
+const MESES = ['janeiro','fevereiro','março','abril','maio','junho','julho','agosto','setembro','outubro','novembro','dezembro'];
+const brl = v => Number(v || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+const mesDe = iso => MESES[+String(iso).slice(5, 7) - 1] || '';
+const mesAno = iso => mesDe(iso) + '/' + String(iso).slice(0, 4);
+const diaMes = iso => String(iso).slice(8, 10) + '/' + String(iso).slice(5, 7);
+const maisDias = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+const hojePV = () => new Date(Date.now() - 4 * 3600e3).toISOString().slice(0, 10); // Porto Velho (UTC-4)
+const ST_MENS = {
+  isento:     { txt: 'Sem cobrança', cor: '#8a96a8' },
+  em_dia:     { txt: 'Em dia',       cor: '#2e9e4f' },
+  vencendo:   { txt: 'Vence logo',   cor: '#e9b10e' },
+  vence_hoje: { txt: 'Vence hoje',   cor: '#e8661c' },
+  pendente:   { txt: 'Pendente',     cor: '#e8661c' },
+  bloqueado:  { txt: 'Bloqueado',    cor: '#d62828' }
+};
+// Código Pix "copia e cola" (BR Code estático do Banco Central) com o valor da mensalidade
+function crc16(t) { let c = 0xFFFF; for (let i = 0; i < t.length; i++) { c ^= t.charCodeAt(i) << 8; for (let j = 0; j < 8; j++) c = c & 0x8000 ? ((c << 1) ^ 0x1021) & 0xFFFF : (c << 1) & 0xFFFF; } return c.toString(16).toUpperCase().padStart(4, '0'); }
+const tlv = (id, v) => id + String(v.length).padStart(2, '0') + v;
+const pixTxt = (t, n) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9 ]/g, '').trim().slice(0, n);
+function pixCodigo(M) {
+  const txid = ('DANAT' + String(M.competencia || '').slice(0, 7) + (M.usuario || '')).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 25) || '***';
+  const p = tlv('00', '01') + tlv('26', tlv('00', 'br.gov.bcb.pix') + tlv('01', M.pix_chave)) + tlv('52', '0000') + tlv('53', '986')
+    + (Number(M.valor) > 0 ? tlv('54', Number(M.valor).toFixed(2)) : '') + tlv('58', 'BR')
+    + tlv('59', pixTxt(M.pix_nome_qr || M.pix_nome, 25) || 'DANAT') + tlv('60', pixTxt(M.pix_cidade, 15) || 'PORTO VELHO')
+    + tlv('62', tlv('05', txid)) + '6304';
+  return p + crc16(p);
+}
+function qrSvg(txt) { const qr = window.qrcode(0, 'M'); qr.addData(txt); qr.make(); return qr.createSvgTag({ cellSize: 6, margin: 3, scalable: true, alt: 'QR Code do Pix' }); }
+const chaveBonita = k => { const d = String(k || '').replace(/\D/g, ''); return /^\+55\d{10,11}$/.test(k || '') ? `(${d.slice(2, 4)}) ${d.slice(4, -4)}-${d.slice(-4)}` : k; };
+function waLink(M) {
+  const tel = String(CFG.CONTATO || '').replace(/\D/g, '').slice(0, 11);
+  const txt = `Oi, Cadu! Paguei a mensalidade de ${mesDe(M.competencia)} (${brl(M.valor)}) pelo Pix. Segue o comprovante. ${E.aluno ? E.aluno.nome : ''}`;
+  return tel ? `https://wa.me/55${tel}?text=${encodeURIComponent(txt)}` : '#';
+}
+function frasMens(M) {
+  const mes = mesDe(M.competencia), ult = diaMes(maisDias(M.corte, -1));
+  if (M.status === 'vencendo') return `Sua mensalidade de ${mes} vence dia ${diaMes(M.vencimento)}${M.dias === 1 ? ' (amanhã)' : ` (em ${M.dias} dias)`}.`;
+  if (M.status === 'vence_hoje') return `Sua mensalidade de ${mes} vence hoje.`;
+  if (M.status === 'pendente') return M.liberado_ate && M.liberado_ate >= M.hoje && M.hoje >= M.corte
+    ? `A mensalidade de ${mes} venceu dia ${diaMes(M.vencimento)}. O Treinador Cadu liberou seu acesso até ${diaMes(M.liberado_ate)}.`
+    : `A mensalidade de ${mes} venceu dia ${diaMes(M.vencimento)}. Pague até ${ult} para não perder o acesso aos treinos.`;
+  if (M.status === 'bloqueado') return `A mensalidade de ${mes} venceu dia ${diaMes(M.vencimento)} e o acesso aos treinos foi pausado. Assim que o pagamento for confirmado, tudo volta ao normal.`;
+  return '';
+}
+function blocoPix(M) {
+  const aviso = M.aviso_pago_em ? `<p class="sub pixAviso">Você avisou que pagou em ${esc(dataCurta(M.aviso_pago_em))}. Falta o Treinador Cadu confirmar.</p>` : '';
+  if (!M.pix_chave) return `<p class="sub">Para pagar, fale com o Treinador Cadu: ${esc(CFG.CONTATO || '')}</p>`;
+  const cod = pixCodigo(M);
+  return `<div class="pix">
+    <div class="pixValor"><span>Mensalidade de ${esc(mesDe(M.competencia))}</span><b>${brl(M.valor)}</b>${M.abertos > 1 ? `<small>${M.abertos} mensalidades em aberto</small>` : ''}</div>
+    <div class="qr">${qrSvg(cod)}</div>
+    <p class="sub" style="text-align:center">Abra o app do seu banco, escolha Pix e leia o QR Code, ou copie o código.</p>
+    <button class="btn" type="button" data-a="copiarPix">Copiar código Pix</button>
+    <p class="sub" style="text-align:center">Chave (celular): <b>${esc(chaveBonita(M.pix_chave))}</b><br>${esc(M.pix_nome || '')}</p>
+    ${aviso}
+    <a class="btn sec" href="${esc(waLink(M))}" target="_blank" rel="noopener" data-a="jaPaguei">Já paguei · mandar comprovante</a>
+  </div>`;
+}
+function bannerMens() {
+  const M = E.mens; if (!M || !['vencendo', 'vence_hoje', 'pendente'].includes(M.status)) return '';
+  const forte = M.status === 'pendente';
+  return `<section class="card mens${forte ? ' forte' : ''}"><div><b>${forte ? 'Pagamento pendente' : 'Mensalidade'}</b><p>${esc(frasMens(M))}</p></div>
+    <button class="mini" data-a="abrirPix">Pagar com Pix</button></section>`;
+}
+function cardMensHist() {
+  const M = E.mens; if (!M || M.status === 'isento') return '';
+  const s = ST_MENS[M.status] || ST_MENS.em_dia;
+  return `<section class="card"><div class="linha"><h2 style="margin:0">Mensalidade</h2><span class="pill" style="background:${s.cor}">${s.txt}</span></div>
+    <p class="sub" style="margin-top:6px">${M.status === 'em_dia' ? `Tudo certo. Próximo vencimento: ${diaMes(M.vencimento)} (${brl(M.valor)}).` : esc(frasMens(M))}</p>
+    ${M.status === 'em_dia' ? '' : '<button class="btn sec" style="margin-top:10px" data-a="abrirPix">Pagar com Pix</button>'}</section>`;
+}
+function vPixFolha() {
+  return `<div class="veu" data-a="fecharPix"><div class="folha" role="dialog" aria-label="Pagar mensalidade"><h2 style="margin:0">Pagar com Pix</h2>
+    <p class="sub">${esc(frasMens(E.mens))}</p>${blocoPix(E.mens)}<button class="btn sec" type="button" data-a="fecharPix">Fechar</button></div></div>`;
+}
+function vBloqueado() {
+  return `<header class="topo"><div class="marca">${LOGO}<button class="sair" data-a="sair">Sair</button></div>
+    <p class="ola">Olá, ${esc(E.aluno.nome)}</p><h1>Pagamento pendente</h1></header>
+  <main><section class="card"><p style="margin-top:0">${esc(frasMens(E.mens))}</p>${blocoPix(E.mens)}</section>
+    <p class="sub" style="text-align:center">Dúvidas? ${esc(CFG.CONTATO || '')}</p></main>`;
+}
+
+// ----- Treinador: gestão das mensalidades
+async function carregarCobranca() {
+  const T = E.T;
+  try {
+    const [cfg, cas, pags, st] = await Promise.all([
+      q(sb.from('cobranca_config').select('*').eq('id', 1)),
+      q(sb.from('cobranca_alunos').select('*')),
+      q(sb.from('pagamentos').select('*').order('competencia', { ascending: false }).limit(2000)),
+      rpc('painel_cobranca')
+    ]);
+    T.cfg = cfg[0] || {}; T.cob = {}; cas.forEach(c => T.cob[c.aluno_id] = c); T.pags = pags; T.st = st || {}; T.cobErro = '';
+  } catch (e) { T.cobErro = msgErro(e); T.cfg = T.cfg || {}; T.cob = T.cob || {}; T.pags = T.pags || []; T.st = T.st || {}; }
+}
+// Primeira cobrança de um aluno novo: o próximo dia de vencimento que ainda vai chegar
+function primeiraCompetencia() {
+  const h = hojePV(), dia = E.T.cfg.dia_venc || 25, d = new Date(h.slice(0, 7) + '-01T12:00:00');
+  if (+h.slice(8, 10) > dia) d.setMonth(d.getMonth() + 1);
+  return d.toISOString().slice(0, 7) + '-01';
+}
+function vTreMens() {
+  const T = E.T, C = T.cfg || {}, h = hojePV(), mesAtual = h.slice(0, 7) + '-01';
+  const ativos = T.alunos.filter(a => a.ativo);
+  const sts = ativos.map(a => (T.st[a.id] || {}).status || 'isento');
+  const recebido = T.pags.filter(p => p.competencia === mesAtual).reduce((s, p) => s + Number(p.valor || 0), 0);
+  const previsto = ativos.reduce((s, a) => s + Number((T.cob[a.id] || {}).valor || 0), 0);
+  const n = k => sts.filter(x => x === k).length;
+  const avisos = ativos.filter(a => (T.st[a.id] || {}).aviso_pago_em);
+  const linhas = ativos.map(a => {
+    const S = T.st[a.id] || { status: 'isento' }, c = T.cob[a.id] || {}, st = ST_MENS[S.status] || ST_MENS.isento;
+    const pagos = T.pags.filter(p => p.aluno_id === a.id).slice(0, 3);
+    const det = S.status === 'isento' ? (c.valor > 0 ? 'Cobrança desligada' : 'Defina o valor para começar a cobrar')
+      : S.status === 'em_dia' ? `${brl(S.valor)} · próximo vencimento ${diaMes(S.vencimento)}`
+      : `${brl(S.valor)} · ${mesDe(S.competencia)} vence${S.dias < 0 ? 'u' : ''} dia ${diaMes(S.vencimento)}${S.abertos > 1 ? ` · ${S.abertos} meses em aberto` : ''}${S.status === 'pendente' ? ` · corta em ${diaMes(S.liberado_ate && S.liberado_ate >= S.hoje ? maisDias(S.liberado_ate, 1) : S.corte)}` : ''}`;
+    const editando = T.editVal === a.id;
+    return `<li style="display:block"><div class="linha"><span><b>${esc(a.nome)}</b><br><span class="sub">${esc(det)}</span></span><span class="pill" style="background:${st.cor}">${S.status === 'vencendo' ? `Vence em ${S.dias}d` : st.txt}</span></div>
+      ${S.aviso_pago_em ? `<p class="avisoPago">Disse que pagou em ${esc(dataCurta(S.aviso_pago_em))}. Confira no banco e marque como pago.</p>` : ''}
+      <div class="linha" style="justify-content:flex-start;margin-top:8px">
+        ${S.status !== 'isento' ? `<button class="mini ok" data-a="pagar" data-id="${a.id}" data-c="${S.competencia}">${S.status === 'em_dia' ? 'Adiantar' : 'Recebi'} ${esc(mesDe(S.competencia))}</button>` : ''}
+        ${['pendente', 'bloqueado'].includes(S.status) ? `<button class="mini" data-a="folga" data-id="${a.id}">Liberar +3 dias</button>` : ''}
+        <button class="mini" data-a="editVal" data-id="${a.id}">${c.valor > 0 ? 'Mudar valor' : 'Definir valor'}</button></div>
+      ${editando ? `<form class="fValor" data-id="${a.id}" style="display:grid;gap:8px;margin-top:10px"><div class="dupla">
+        <div><label for="vVal">Mensalidade (R$)</label><input id="vVal" name="v" type="number" inputmode="decimal" step="0.01" min="0" value="${c.valor ?? ''}" placeholder="ex.: 150" required></div>
+        <div><label for="vDesde">Cobrar a partir de</label><input id="vDesde" name="d" type="month" value="${esc(String(c.cobrar_desde || primeiraCompetencia()).slice(0, 7))}"></div></div>
+        <p class="sub" style="font-size:12px">Valor 0 = não cobrar deste aluno.</p>
+        <div class="linha" style="justify-content:flex-start"><button class="mini ok" type="submit">Salvar</button><button class="mini" type="button" data-a="editVal" data-id="">Cancelar</button></div></form>` : ''}
+      ${pagos.length ? `<p class="sub" style="font-size:12px;margin-top:8px">Pagos: ${pagos.map(p => `${esc(mesAno(p.competencia))} <button class="linkmini" data-a="despagar" data-id="${p.id}">${T.confirmar === 'pg' + p.id ? 'confirmar desfazer' : 'desfazer'}</button>`).join(' · ')}</p>` : ''}
+    </li>`;
+  }).join('');
+  const sel = (id, v, a, b) => `<input id="${id}" type="number" min="${a}" max="${b}" value="${esc(v)}" required>`;
+  return topoTre('Mensalidades') + `<main>
+    ${T.cobErro ? `<section class="card"><p class="erro2">${esc(T.cobErro)}</p></section>` : ''}
+    <section class="card"><h2>${esc(mesAno(mesAtual).replace(/^./, m => m.toUpperCase()))}</h2><div class="kpis kpiDin">
+      <div class="kpi"><b>${brl(recebido)}</b><span>recebido no mês</span></div>
+      <div class="kpi"><b>${brl(previsto)}</b><span>previsto por mês</span></div>
+      <div class="kpi"><b>${n('pendente') + n('bloqueado')}</b><span>pendente${n('bloqueado') ? ` (${n('bloqueado')} bloq.)` : ''}</span></div></div>
+      ${C.ligada === false ? '<p class="avisoPago">A cobrança está desligada: ninguém vê aviso nem é bloqueado.</p>' : ''}
+      ${avisos.length ? `<p class="avisoPago">${avisos.length} aluno${avisos.length > 1 ? 's disseram' : ' disse'} que já pagou. Confira abaixo.</p>` : ''}</section>
+    <section class="card"><div class="linha"><h2 style="margin:0">Alunos</h2><button class="mini" data-a="recarregarMens">Atualizar</button></div>
+      <p class="sub" style="margin:6px 0 8px">O aluno vê um aviso discreto ${C.dias_aviso ?? 5} dias antes do dia ${C.dia_venc ?? 25}. Se não pagar, o acesso aos treinos pausa ${C.dias_tolerancia ?? 5} dias depois do vencimento e volta assim que você tocar em "Recebi".</p>
+      ${linhas ? `<ul class="hist">${linhas}</ul>` : '<p class="sub">Nenhum aluno ativo.</p>'}</section>
+    <section class="card"><details${C.pix_chave ? '' : ' open'}><summary><b>Pix e regras da cobrança</b></summary>
+      <form id="fCob" style="display:grid;gap:10px;margin-top:12px">
+        <label class="seg"><input id="cLig" type="checkbox"${C.ligada !== false ? ' checked' : ''}> Cobrança ligada</label>
+        <div class="dupla"><div><label for="cDia">Dia do vencimento</label>${sel('cDia', C.dia_venc ?? 25, 1, 28)}</div>
+          <div><label for="cAviso">Avisar quantos dias antes</label>${sel('cAviso', C.dias_aviso ?? 5, 0, 20)}</div></div>
+        <div class="dupla"><div><label for="cTol">Dias de tolerância até pausar</label>${sel('cTol', C.dias_tolerancia ?? 5, 0, 31)}</div>
+          <div><label for="cIni">Começar a cobrar em</label><input id="cIni" type="month" value="${esc(String(C.inicio || '2027-01-01').slice(0, 7))}" required></div></div>
+        <div><label for="cChave">Chave Pix</label><input id="cChave" value="${esc(C.pix_chave || '')}" placeholder="celular: +5569..., e-mail, CPF ou chave aleatória"></div>
+        <div><label for="cNome">Nome do titular</label><input id="cNome" value="${esc(C.pix_nome || '')}"></div>
+        <div class="dupla"><div><label for="cNomeQr">Nome no QR <small>(até 25 letras)</small></label><input id="cNomeQr" maxlength="25" value="${esc(C.pix_nome_qr || '')}"></div>
+          <div><label for="cCid">Cidade</label><input id="cCid" maxlength="15" value="${esc(C.pix_cidade || '')}"></div></div>
+        <p class="sub" style="font-size:12px">Chave de celular vai com +55 e DDD, sem espaços. Esses dados só aparecem para alunos logados.</p>
+        <button class="btn" type="submit">Salvar</button></form></details></section>
+  </main>`;
+}
 
 // ================= LOGIN =================
 function vLogin() {
@@ -173,6 +335,7 @@ async function carregar() {
   const al = await q(sb.from('alunos').select(COLS_ALUNO).limit(1));
   if (!al.length || !al[0].ativo) { await sb.auth.signOut(); E.papel = null; E.login.erro = 'Acesso desativado. Fale com o Treinador Cadu.'; return render(); }
   E.papel = 'aluno'; E.aluno = al[0];
+  try { E.mens = await rpc('minha_mensalidade'); } catch (_) { E.mens = null; }
   E.semanas = await q(sb.from('semanas').select('*').order('publicada_em', { ascending: false }).limit(60));
   const regs = E.semanas.length ? await q(sb.from('registros').select('*').in('semana_id', E.semanas.map(s => s.id))) : [];
   E.regs = {}; regs.forEach(r => ((E.regs[r.semana_id] ||= {})[r.treino_idx] = r));
@@ -209,7 +372,7 @@ function vTermo() {
 
 function vSemana() {
   const sem = semAtual();
-  if (!sem) return topoSemana() + `<main><div class="card vazio">Seus treinos ainda não foram publicados. Assim que o Treinador Cadu publicar a semana, eles aparecem aqui.</div></main>`;
+  if (!sem) return topoSemana() + `<main>${bannerMens()}<div class="card vazio">Seus treinos ainda não foram publicados. Assim que o Treinador Cadu publicar a semana, eles aparecem aqui.</div></main>`;
   const r = regsDe(sem);
   const cols = sem.treinos.map((t, i) => [t, i]).filter(([t]) => !t.foraDoGrafico).map(([t, i]) => { const s = sess(t);
     return `<div class="col"><span style="color:${s.cor}">${s.curto}</span><i style="height:${s.nivel * 18}%;background:${s.cor}"></i><em>T${i + 1}</em></div>`; }).join('');
@@ -219,6 +382,7 @@ function vSemana() {
       <span class="tx"><span class="t">${esc(t.titulo || 'Treino ' + (i + 1))}</span><br><span class="f">${esc(t.foco || '')}${t.semMetragem || !m ? '' : `<br>${fmt(m)} m`}</span></span>
       <span class="st">${g ? `✓ Feito<br>PSE ${g.pse}` : 'A fazer'}</span></button>`; }).join('');
   return topoSemana() + `<main>
+    ${bannerMens()}
     ${E.semIdx ? `<button class="btn sec" data-a="semana" data-v="0">Voltar para a semana atual</button>` : ''}
     ${sem.recado ? `<section class="card recado"><img src="cadu.jpg" alt="Treinador Cadu"><div><b>Recado do Treinador Cadu</b><p>${esc(sem.recado)}</p></div></section>` : ''}
     <section style="display:grid;gap:10px">${cards}</section>
@@ -257,6 +421,7 @@ function vHist() {
     return { k, s, c, f }; });
   const maxC = Math.max(1, ...semanas.map(x => x.c));
   return topoSemana() + `<main>
+    ${cardMensHist()}
     <section class="card"><h2>${E.semIdx ? 'Esta semana anterior' : 'Minha semana'}</h2><div class="kpis">
       <div class="kpi"><b>${sem ? fmt(metrSemana(sem, r)) : '–'}</b><span>metros nadados</span></div>
       <div class="kpi"><b>${media}</b><span>PSE média</span></div>
@@ -316,6 +481,7 @@ async function carregarTreinador() {
     q(sb.from('semanas').select('*').order('publicada_em', { ascending: false }).limit(1000)),
     q(sb.from('registros').select('*').order('atualizado_em', { ascending: false }).limit(5000))
   ]);
+  await carregarCobranca();
 }
 const regsSemana = id => { const o = {}; E.T.regs.forEach(r => { if (r.semana_id === id) o[r.treino_idx] = r; }); return o; };
 const semanasDo = alunoId => E.T.semanas.filter(s => s.aluno_id === alunoId);
@@ -446,19 +612,20 @@ function navAluno() {
 }
 function navTre() {
   const b = (id, ic, txt) => `<button data-a="irT" data-t="${id}"${E.T.aba === id ? ' aria-current="page"' : ''}>${ICON[ic]}${txt}</button>`;
-  return `<nav><div>${b('semana', 'hist', 'Semana')}${b('publicar', 'pub', 'Publicar')}${b('alunos', 'alunos', 'Alunos')}</div></nav>`;
+  return `<nav><div style="grid-template-columns:repeat(4,1fr)">${b('semana', 'hist', 'Semana')}${b('publicar', 'pub', 'Publicar')}${b('alunos', 'alunos', 'Alunos')}${b('mens', 'mens', 'Mensalidades')}</div></nav>`;
 }
 
 function render() {
   if (!configurado) { raiz.innerHTML = `<div class="login"><div class="card" style="color:var(--ink)"><h2>Falta configurar</h2><p class="sub">Preencha o arquivo config.js com o endereço e a chave do Supabase (ver GUIA-INSTALACAO.md).</p></div></div>`; return; }
   if (!E.papel) { raiz.innerHTML = vLogin(); return; }
   if (E.papel === 'treinador') {
-    const T = E.T, corpo = T.alunoSel ? vTreAluno() : T.aba === 'publicar' ? vTrePublicar() : T.aba === 'alunos' ? vTreAlunos() : vTreSemana();
+    const T = E.T, corpo = T.alunoSel ? vTreAluno() : T.aba === 'publicar' ? vTrePublicar() : T.aba === 'alunos' ? vTreAlunos() : T.aba === 'mens' ? vTreMens() : vTreSemana();
     raiz.innerHTML = `<div class="app">${corpo}</div>${navTre()}`; return;
   }
+  if (E.mens && E.mens.status === 'bloqueado') { raiz.innerHTML = `<div class="app" style="padding-bottom:24px">${vBloqueado()}</div>`; return; }
   if (!E.aluno.consentimento_em) { raiz.innerHTML = `<div class="app" style="padding-bottom:24px">${vTermo()}</div>`; return; }
   const corpo = E.tela === 'treino' && semAtual() ? vTreino(E.aberto) : E.tela === 'hist' ? vHist() : vSemana();
-  raiz.innerHTML = `<div class="app">${corpo}</div>${navAluno()}${E.folha ? vFolha() : ''}`;
+  raiz.innerHTML = `<div class="app">${corpo}</div>${navAluno()}${E.folha ? vFolha() : ''}${E.pix && E.mens ? vPixFolha() : ''}`;
 }
 
 function lerFolha() { const m = document.getElementById('fMin'), c = document.getElementById('fCom'); if (m) E.folha.min = m.value; if (c) E.folha.coment = c.value; }
@@ -466,14 +633,14 @@ function lerFolha() { const m = document.getElementById('fMin'), c = document.ge
 raiz.addEventListener('click', async e => {
   const el = e.target.closest('[data-a]'); if (!el) return;
   const a = el.dataset.a, T = E.T;
-  if (a === 'fecharVeu' && e.target !== el) return;
+  if ((a === 'fecharVeu' || a === 'fecharPix') && el.classList.contains('veu') && e.target !== el) return;
   try {
     switch (a) {
       case 'aba': E.login.aba = el.dataset.v; E.login.erro = ''; break;
       case 'loginTre': E.login.treinador = true; E.login.erro = ''; break;
       case 'abaTre': E.login.abaTre = el.dataset.v; E.login.erro = ''; E.login.ok = ''; break;
       case 'loginAluno': E.login.treinador = false; E.login.erro = ''; E.login.ok = ''; break;
-      case 'sair': await sb.auth.signOut(); E.login = { aba: 'entrar', treinador: false, erro: '', ok: '' }; Object.assign(E, { papel: null, aluno: null, semanas: [], regs: {}, tela: 'semana', folha: null, semIdx: 0 }); E.T.alunoSel = null; break;
+      case 'sair': await sb.auth.signOut(); E.login = { aba: 'entrar', treinador: false, erro: '', ok: '' }; Object.assign(E, { papel: null, aluno: null, semanas: [], regs: {}, tela: 'semana', folha: null, semIdx: 0, mens: null, pix: false }); E.T.alunoSel = null; break;
       case 'aceitar': await rpc('aceitar_termo'); E.aluno.consentimento_em = new Date().toISOString(); break;
       case 'abrir': E.tela = 'treino'; E.aberto = +el.dataset.i; scrollTo(0, 0); break;
       case 'voltar': E.tela = 'semana'; break;
@@ -483,6 +650,27 @@ raiz.addEventListener('click', async e => {
       case 'pse': lerFolha(); E.folha.pse = +el.dataset.v; break;
       case 'fechar': case 'fecharVeu': E.folha = null; break;
       case 'desfazer': return desfazer();
+      case 'abrirPix': E.pix = true; break;
+      case 'fecharPix': E.pix = false; break;
+      case 'copiarPix':
+        try { await navigator.clipboard.writeText(pixCodigo(E.mens)); toast('Código Pix copiado: cole no app do banco'); }
+        catch (_) { toast('Não deu para copiar neste aparelho', '#d62828'); }
+        return;
+      case 'jaPaguei': // o link abre o WhatsApp; aqui só registra o aviso para o treinador
+        rpc('avisar_pagamento').then(() => { if (E.mens) E.mens.aviso_pago_em = new Date().toISOString(); render(); }).catch(() => {});
+        return;
+      case 'recarregarMens': await carregarCobranca(); toast('Atualizado'); break;
+      case 'editVal': T.editVal = el.dataset.id || null; break;
+      case 'pagar': { const c = T.cob[el.dataset.id] || {};
+        await q(sb.from('pagamentos').insert({ aluno_id: el.dataset.id, competencia: el.dataset.c, valor: c.valor ?? null }));
+        await q(sb.from('cobranca_alunos').update({ aviso_pago_em: null, liberado_ate: null }).eq('aluno_id', el.dataset.id));
+        await carregarCobranca(); toast(`Pagamento de ${mesDe(el.dataset.c)} registrado`); break; }
+      case 'despagar':
+        if (T.confirmar !== 'pg' + el.dataset.id) { T.confirmar = 'pg' + el.dataset.id; break; }
+        await q(sb.from('pagamentos').delete().eq('id', el.dataset.id)); T.confirmar = null; await carregarCobranca(); toast('Pagamento desfeito'); break;
+      case 'folga':
+        await q(sb.from('cobranca_alunos').update({ liberado_ate: maisDias(hojePV(), 3) }).eq('aluno_id', el.dataset.id));
+        await carregarCobranca(); toast('Acesso liberado por mais 3 dias'); break;
       // treinador
       case 'irT': T.aba = el.dataset.t; T.alunoSel = null; T.confirmar = null; scrollTo(0, 0); break;
       case 'recarregar': await carregarTreinador(); toast('Atualizado'); break;
@@ -520,6 +708,19 @@ raiz.addEventListener('submit', async e => {
     if (f.id === 'fLogin') await entrarAluno(f);
     else if (f.id === 'fTre') await entrarTreinador(f);
     else if (f.id === 'fPse') { lerFolha(); if (E.folha.pse != null) await salvarFolha(btn); return; }
+    else if (f.classList.contains('fValor')) {
+      const v = parseFloat(String(f.v.value).replace(',', '.')), d = f.d.value ? f.d.value + '-01' : null;
+      if (!(v >= 0)) throw new Error('Valor inválido');
+      await q(sb.from('cobranca_alunos').upsert({ aluno_id: f.dataset.id, valor: v, cobrar_desde: d }, { onConflict: 'aluno_id' }));
+      E.T.editVal = null; await carregarCobranca(); render(); toast(v > 0 ? `Mensalidade salva: ${brl(v)}` : 'Aluno sem cobrança'); return;
+    }
+    else if (f.id === 'fCob') {
+      const g = id => document.getElementById(id).value.trim();
+      await q(sb.from('cobranca_config').update({ ligada: document.getElementById('cLig').checked, dia_venc: +g('cDia'), dias_aviso: +g('cAviso'),
+        dias_tolerancia: +g('cTol'), inicio: g('cIni') + '-01', pix_chave: g('cChave') || null, pix_nome: g('cNome') || null,
+        pix_nome_qr: pixTxt(g('cNomeQr'), 25) || null, pix_cidade: pixTxt(g('cCid'), 15) || null }).eq('id', 1));
+      await carregarCobranca(); render(); toast('Cobrança salva'); return;
+    }
     else if (f.id === 'fAluno') {
       const nome = f.nNome.value.trim(), usuario = f.nUser.value.trim().toLowerCase();
       await q(sb.from('alunos').insert({ nome, usuario }));

@@ -139,3 +139,22 @@ tr.clic:hover td{background:color-mix(in srgb,var(--blue) 6%,transparent)}
 .termo p{margin:0}
 td:nth-child(2) .pill{margin:0 2px 4px 0}
 .scroll td:nth-child(2){white-space:nowrap}
+/* mensalidade */
+.mens{display:flex;gap:12px;align-items:center;justify-content:space-between;border-left:5px solid #e9b10e;padding:14px 16px}
+.mens.forte{border-left-color:#e8661c}
+.mens p{margin:2px 0 0;font-size:14px;color:var(--mut)}
+.mens b{font-size:14px}
+.mens .mini{flex:none}
+.pix{display:grid;gap:12px}
+.pixValor{display:grid;justify-items:center;text-align:center}
+.pixValor span{color:var(--mut);font-size:14px}
+.pixValor b{font-size:32px;font-weight:800;line-height:1.1}
+.pixValor small{color:#e8661c;font-weight:700}
+.qr{background:#fff;border-radius:16px;padding:8px;width:min(260px,80%);justify-self:center}
+.qr svg{display:block;width:100%;height:auto}
+.pixAviso,.avisoPago{background:light-dark(#fff6e0,#2b2410);border-radius:10px;padding:8px 12px;font-size:13px;margin:8px 0 0;color:var(--ink)}
+a.btn{text-decoration:none;display:grid;place-items:center;text-align:center}
+.mini.ok{border-color:var(--ok);color:var(--ok);background:var(--card)}
+.linkmini{background:none;border:0;padding:0 2px;color:var(--blue);font-size:12px;text-decoration:underline;min-height:0}
+details summary{cursor:pointer;font-size:16px}
+.kpiDin .kpi b{font-size:18px;white-space:nowrap}
